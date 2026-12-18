@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Strict Concurrency & TSan Tests
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Verify Swift 6 Strict Concurrency
+        run: |
+          xcrun swiftc -typecheck \
+            -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
+            -target arm64-apple-macosx12.0 \
+            -strict-concurrency=complete \
+            -import-objc-header Pluck/PluckAtomics.h \
+            Pluck/*.swift
+
+      - name: Run Unit Tests (Thread Sanitizer)
+        run: make test
+
+      - name: Build Application & Verify Entitlements
+        run: |
+          make build
+          codesign -dv --entitlements - build/Debug/Pluck.app

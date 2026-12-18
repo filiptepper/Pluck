@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a bug, audio glitch, or crash in Pluck
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Audio Diagnostics
+      description: In Pluck, open "Help -> Copy Audio Diagnostics" and paste the output here.
+      placeholder: |
+        Pluck Diagnostics
+        - App Version: ...
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: What happened vs. what you expected to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Select input device...
+        2. Click Start Engine...
+    validations:
+      required: true
