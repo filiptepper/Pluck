@@ -19,7 +19,7 @@ run: build
 	./build/Debug/Pluck.app/Contents/MacOS/Pluck
 
 release: generate
-	xcodebuild -project Pluck.xcodeproj -scheme Pluck -configuration Release -sdk macosx build CONFIGURATION_BUILD_DIR=$(PWD)/build/Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+	xcodebuild -project Pluck.xcodeproj -scheme Pluck -configuration Release -sdk macosx -destination 'generic/platform=macOS' ONLY_ACTIVE_ARCH=NO ARCHS="arm64 x86_64" build CONFIGURATION_BUILD_DIR=$(PWD)/build/Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
 	codesign --force --deep -s - --entitlements Pluck/Pluck.entitlements build/Release/Pluck.app
 	ditto -c -k --sequesterRsrc --keepParent build/Release/Pluck.app Pluck-Release.zip
 	@echo "Local release build completed: Pluck-Release.zip"

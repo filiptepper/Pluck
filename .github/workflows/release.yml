@@ -7,11 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version tag to publish (e.g. v0.2.0)'
+        description: 'Version tag to publish (e.g. v0.2.0 or v0.1.1-rc.1)'
         required: true
         type: string
       prerelease:
         description: 'Mark as pre-release'
+        required: false
+        default: false
+        type: boolean
+      allow_unsigned:
+        description: 'Allow ad-hoc unsigned dry-run if signing secrets are missing'
         required: false
         default: false
         type: boolean
@@ -21,15 +26,18 @@ permissions:
 
 jobs:
   build-sign-and-release:
-    name: Build, Sign & Publish Release
+    name: Build, Sign, Notarize & Publish Release
     runs-on: macos-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Determine Release Tag
+      - name: Determine Release Tag & Mode
         id: vars
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          INPUT_ALLOW_UNSIGNED: ${{ github.event.inputs.allow_unsigned }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -38,12 +46,51 @@ jobs:
             TAG="$REF_NAME"
           fi
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid tag format: $TAG (expected vX.Y or vX.Y.Z)" >&2
+            echo "Invalid tag format: $TAG (expected vX.Y or vX.Y.Z, optional -prerelease)" >&2
             exit 1
           fi
           VERSION="${TAG#v}"
+          PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          ALLOW_UNSIGNED="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_ALLOW_UNSIGNED" = "true" ]; then
+            ALLOW_UNSIGNED="true"
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "allow_unsigned=${ALLOW_UNSIGNED}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate Signing & Notarization Secrets
+        id: secrets_check
+        env:
+          ALLOW_UNSIGNED: ${{ steps.vars.outputs.allow_unsigned }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          MISSING=()
+          [ -z "$MACOS_CERTIFICATE" ] && MISSING+=("MACOS_CERTIFICATE")
+          [ -z "$MACOS_CERTIFICATE_PWD" ] && MISSING+=("MACOS_CERTIFICATE_PWD")
+          [ -z "$APPLE_API_KEY_P8" ] && MISSING+=("APPLE_API_KEY_P8")
+          [ -z "$APPLE_API_KEY_ID" ] && MISSING+=("APPLE_API_KEY_ID")
+          [ -z "$APPLE_API_ISSUER_ID" ] && MISSING+=("APPLE_API_ISSUER_ID")
+
+          if [ ${#MISSING[@]} -eq 0 ]; then
+            echo "All signing and notarization secrets are configured."
+            echo "signing_ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$ALLOW_UNSIGNED" = "true" ]; then
+            echo "::warning::Missing secrets (${MISSING[*]}), continuing with ad-hoc signing because allow_unsigned=true."
+            echo "signing_ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing required GitHub Actions secrets: ${MISSING[*]}"
+            echo "Configure these secrets in Settings -> Secrets and variables -> Actions (see docs/code_signing_notarization.md)." >&2
+            exit 1
+          fi
 
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -58,7 +105,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           VERSION: ${{ steps.vars.outputs.version }}
         run: |
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" Pluck/Info.plist
+          # Strip any -prerelease suffix for CFBundleShortVersionString (Apple requires numeric X.Y[.Z])
+          SHORT_VERSION="${VERSION%%-*}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" Pluck/Info.plist
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER:-1}" Pluck/Info.plist
           fi
@@ -73,32 +122,43 @@ jobs:
             Pluck/*.swift
           make test
 
-      - name: Build Release Application
+      - name: Build Universal Release Application
         run: |
           xcodebuild -project Pluck.xcodeproj \
             -scheme Pluck \
             -configuration Release \
             -sdk macosx \
+            -destination 'generic/platform=macOS' \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS="arm64 x86_64" \
             build \
             CONFIGURATION_BUILD_DIR="$GITHUB_WORKSPACE/build/Release" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
+          ARCH_INFO="$(lipo -info "$GITHUB_WORKSPACE/build/Release/Pluck.app/Contents/MacOS/Pluck")"
+          echo "$ARCH_INFO"
+          if [[ "$ARCH_INFO" != *"arm64"* ]] || [[ "$ARCH_INFO" != *"x86_64"* ]]; then
+            echo "::error::Expected Universal binary (arm64 + x86_64), got: $ARCH_INFO"
+            exit 1
+          fi
+
       - name: Code Sign Application
         id: sign
         env:
+          SIGNING_READY: ${{ steps.secrets_check.outputs.signing_ready }}
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
         run: |
           APP_PATH="$GITHUB_WORKSPACE/build/Release/Pluck.app"
-          if [ -n "$MACOS_CERTIFICATE" ] && [ -n "$MACOS_CERTIFICATE_PWD" ]; then
-            echo "Developer ID certificate detected. Importing into temporary keychain..."
+          if [ "$SIGNING_READY" = "true" ]; then
+            echo "Importing Developer ID certificate into temporary keychain..."
             CERT_PATH="$RUNNER_TEMP/build_certificate.p12"
             KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
             KEYCHAIN_PASS="$(uuidgen)"
 
-            echo -n "$MACOS_CERTIFICATE" | base64 --decode --output "$CERT_PATH"
+            printf '%s' "$MACOS_CERTIFICATE" | tr -d '[:space:]' | base64 --decode > "$CERT_PATH"
             security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
             security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
             security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
@@ -108,25 +168,42 @@ jobs:
 
             SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
             if [ -z "$SIGN_IDENTITY" ]; then
-              echo "No 'Developer ID Application' identity found in imported certificate." >&2
+              echo "::error::No 'Developer ID Application' identity found in imported certificate."
               exit 1
             fi
+            echo "Signing with identity: $SIGN_IDENTITY"
 
             codesign --force --options runtime --timestamp --deep \
               --entitlements Pluck/Pluck.entitlements \
               --sign "$SIGN_IDENTITY" \
               "$APP_PATH"
             codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+            # Verify required Hardened Runtime entitlements for Audio Units & audio input
+            ENTITLEMENTS_OUT="$(codesign -d --entitlements :- "$APP_PATH" 2>/dev/null)"
+            for ENT in \
+              "com.apple.security.device.audio-input" \
+              "com.apple.security.cs.disable-library-validation" \
+              "com.apple.security.cs.allow-unsigned-executable-memory"; do
+              if ! printf '%s' "$ENTITLEMENTS_OUT" | grep -q "$ENT"; then
+                echo "::error::Missing required entitlement after signing: $ENT"
+                exit 1
+              fi
+            done
+
             echo "signed_mode=developer_id" >> "$GITHUB_OUTPUT"
+            echo "sign_identity=${SIGN_IDENTITY}" >> "$GITHUB_OUTPUT"
           else
-            echo "Developer ID secrets not configured. Falling back to ad-hoc signing with entitlements..."
+            echo "Signing ad-hoc with entitlements (allow_unsigned=true)..."
             codesign --force --deep -s - --entitlements Pluck/Pluck.entitlements "$APP_PATH"
             echo "signed_mode=adhoc" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Package DMG & ZIP
+      - name: Package & Sign DMG
         env:
           TAG: ${{ steps.vars.outputs.tag }}
+          SIGNED_MODE: ${{ steps.sign.outputs.signed_mode }}
+          SIGN_IDENTITY: ${{ steps.sign.outputs.sign_identity }}
         run: |
           rm -rf build/DMG
           mkdir -p build/DMG
@@ -135,42 +212,73 @@ jobs:
           hdiutil create -volname "Pluck" -srcfolder build/DMG -ov -format UDZO "Pluck-${TAG}.dmg"
           rm -rf build/DMG
 
-          ditto -c -k --sequesterRsrc --keepParent build/Release/Pluck.app "Pluck-${TAG}.zip"
+          if [ "$SIGNED_MODE" = "developer_id" ]; then
+            codesign --force --timestamp --sign "$SIGN_IDENTITY" "Pluck-${TAG}.dmg"
+            codesign --verify --verbose=2 "Pluck-${TAG}.dmg"
+          fi
 
-      - name: Notarize & Staple Release Artifacts
+      - name: Notarize, Staple & Verify Release Artifacts
         id: notarize
         if: steps.sign.outputs.signed_mode == 'developer_id'
         env:
           TAG: ${{ steps.vars.outputs.tag }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_ID_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-            xcrun notarytool submit "Pluck-${TAG}.dmg" \
-              --apple-id "$APPLE_ID" \
-              --password "$APPLE_ID_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" \
-              --wait
-            xcrun stapler staple "Pluck-${TAG}.dmg"
-
-            xcrun notarytool submit "Pluck-${TAG}.zip" \
-              --apple-id "$APPLE_ID" \
-              --password "$APPLE_ID_PASSWORD" \
-              --team-id "$APPLE_TEAM_ID" \
-              --wait
-            xcrun stapler staple build/Release/Pluck.app
-            ditto -c -k --sequesterRsrc --keepParent build/Release/Pluck.app "Pluck-${TAG}.zip"
-            echo "notarized=true" >> "$GITHUB_OUTPUT"
+          KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY_PATH"
           else
-            echo "Apple notarization secrets not configured; skipping notarization."
-            echo "notarized=false" >> "$GITHUB_OUTPUT"
+            printf '%s' "$APPLE_API_KEY_P8" | tr -d '[:space:]' | base64 --decode > "$KEY_PATH"
+          fi
+          chmod 600 "$KEY_PATH"
+
+          echo "Submitting Pluck-${TAG}.dmg to Apple Notary Service..."
+          set +e
+          NOTARY_JSON="$(xcrun notarytool submit "Pluck-${TAG}.dmg" \
+            --key "$KEY_PATH" \
+            --key-id "$APPLE_API_KEY_ID" \
+            --issuer "$APPLE_API_ISSUER_ID" \
+            --wait \
+            --output-format json)"
+          NOTARY_EXIT=$?
+          set -e
+          echo "$NOTARY_JSON"
+
+          SUBMISSION_ID="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("id",""))' "$NOTARY_JSON" 2>/dev/null || true)"
+          NOTARY_STATUS="$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("status",""))' "$NOTARY_JSON" 2>/dev/null || true)"
+
+          if [ "$NOTARY_EXIT" -ne 0 ] || [ "$NOTARY_STATUS" != "Accepted" ]; then
+            echo "::error::Notarization failed (exit=$NOTARY_EXIT, status=$NOTARY_STATUS, id=$SUBMISSION_ID)"
+            if [ -n "$SUBMISSION_ID" ]; then
+              echo "Fetching Apple notarization log for $SUBMISSION_ID..."
+              xcrun notarytool log "$SUBMISSION_ID" \
+                --key "$KEY_PATH" \
+                --key-id "$APPLE_API_KEY_ID" \
+                --issuer "$APPLE_API_ISSUER_ID" || true
+            fi
+            exit 1
           fi
 
-      - name: Generate SHA-256 Checksums
+          # Staple both the DMG and the .app bundle (notarizing the DMG notarizes Pluck.app inside it)
+          xcrun stapler staple "Pluck-${TAG}.dmg"
+          xcrun stapler validate "Pluck-${TAG}.dmg"
+
+          xcrun stapler staple "build/Release/Pluck.app"
+          xcrun stapler validate "build/Release/Pluck.app"
+
+          # Gatekeeper verification
+          spctl --assess --type execute --verbose=4 "build/Release/Pluck.app"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "Pluck-${TAG}.dmg"
+
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
+
+      - name: Package Final ZIP & Generate SHA-256 Checksums
         env:
           TAG: ${{ steps.vars.outputs.tag }}
         run: |
+          ditto -c -k --sequesterRsrc --keepParent build/Release/Pluck.app "Pluck-${TAG}.zip"
           shasum -a 256 "Pluck-${TAG}.dmg" "Pluck-${TAG}.zip" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
@@ -182,15 +290,23 @@ jobs:
           cat <<EOF > release_body.md
           ## Pluck ${TAG}
 
+          Universal binary (\`arm64\` + \`x86_64\`) for macOS 12.0+.
+
           ### Installation
           1. Download \`Pluck-${TAG}.dmg\` (recommended) or \`Pluck-${TAG}.zip\`.
           2. Drag \`Pluck.app\` into \`/Applications\`.
           EOF
 
-          if [ "$NOTARIZED" != "true" ]; then
+          if [ "$NOTARIZED" = "true" ]; then
             cat <<EOF >> release_body.md
 
-          ### macOS Gatekeeper Notice (Ad-Hoc Signed Build)
+          ### Verification
+          Signed with Developer ID and notarized by Apple. Checksums are in \`SHA256SUMS.txt\`.
+          EOF
+          else
+            cat <<EOF >> release_body.md
+
+          ### macOS Gatekeeper Notice (Unsigned / Ad-Hoc Test Build)
           - **macOS 15 (Sequoia)**: Clear quarantine once in Terminal:
             \`\`\`bash
             xattr -cr /Applications/Pluck.app
@@ -207,7 +323,7 @@ jobs:
           body_path: release_body.md
           generate_release_notes: true
           draft: false
-          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          prerelease: ${{ steps.vars.outputs.prerelease == 'true' }}
           files: |
             Pluck-${{ steps.vars.outputs.tag }}.dmg
             Pluck-${{ steps.vars.outputs.tag }}.zip
@@ -215,10 +331,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Clean Up Signing Keychain
+      - name: Clean Up Signing Keychain & Credentials
         if: always()
         run: |
-          rm -f "$RUNNER_TEMP/build_certificate.p12"
+          rm -f "$RUNNER_TEMP/build_certificate.p12" "$RUNNER_TEMP/AuthKey.p8"
           if [ -f "$RUNNER_TEMP/app-signing.keychain-db" ]; then
             security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true
           fi

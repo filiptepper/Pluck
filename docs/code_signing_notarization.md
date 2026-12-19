@@ -1,197 +1,100 @@
 # macOS Code Signing & Notarization Guide
 
-To distribute Pluck without users seeing macOS Gatekeeper warnings ("app cannot be opened because it is from an unidentified developer"), you must **code-sign** the application with a valid Apple Developer ID certificate and **notarize** it with Apple's Notary Service.
+To distribute Pluck without macOS Gatekeeper warnings, releases are built as a **Universal binary (`arm64` + `x86_64`)**, **code-signed** with a Developer ID Application certificate (Hardened Runtime + entitlements), and **notarized** with Apple's Notary Service using an App Store Connect API Key.
 
-This guide explains how to set this up locally and how to automate it in your GitHub Actions workflow.
-
----
-
-## Prerequisites
-
-1. **Apple Developer Account:** You must be enrolled in the [Apple Developer Program](https://developer.apple.com/programs/) ($99/year).
-2. **Developer ID Application Certificate:**
-   - Go to the Apple Developer portal -> **Certificates, Identifiers & Profiles**.
-   - Create a new certificate of type **Developer ID Application**.
-   - Download and double-click to install it into your Mac's **Keychain Access**.
-3. **App-Specific Password:**
-   - Go to [appleid.apple.com](https://appleid.apple.com/) and generate an app-specific password (e.g., `abcd-efgh-ijkl-mnop`) for your Apple ID. This is required for notarization.
-4. **Your Team ID:** Find your 10-character Team ID in the membership section of the Developer portal (e.g., `AB1234CD56`).
+The automated release workflow lives in [`.github/workflows/release.yml`](../.github/workflows/release.yml).
 
 ---
 
-## Part 1: Local Signing & Notarization
+## Required GitHub Actions Secrets
 
-If you want to sign and notarize a release manually on your local Mac:
-
-### 1. Build and Sign the App
-Run the build command, passing your Developer ID Certificate name (e.g., `Developer ID Application: Your Name (AB1234CD56)`):
-
-```bash
-# 1. Build release
-make release
-
-# 2. Codesign the .app bundle (with hardened runtime and entitlements enabled)
-codesign --force --options runtime --deep --entitlements Pluck/Pluck.entitlements --sign "Developer ID Application: Your Name (AB1234CD56)" build/Release/Pluck.app
-```
-
-> [!IMPORTANT]
-> **Why `Pluck.entitlements` is Critical:**
-> When Hardened Runtime (`--options runtime`) is enabled, macOS strictly enforces library validation by default, blocking any third-party dynamic libraries or Audio Units not signed by your Team ID.
-> Pluck requires:
-> - `com.apple.security.device.audio-input`: Grants microphone/hardware input access.
-> - `com.apple.security.cs.disable-library-validation`: Permits loading third-party in-process Audio Units (like Line 6 Helix Native). Without this, the AU will fail to load.
-> - `com.apple.security.cs.allow-unsigned-executable-memory`: Allows plugins that generate dynamic DSP assembly.
-
-
-### 2. Create the DMG
-Create the DMG file using `hdiutil`:
-```bash
-rm -rf build/DMG && mkdir -p build/DMG
-cp -R build/Release/Pluck.app build/DMG/
-ln -s /Applications build/DMG/Applications
-hdiutil create -volname "Pluck" -srcfolder build/DMG -ov -format UDZO Pluck-1.0.dmg
-rm -rf build/DMG
-```
-
-### 3. Notarize the DMG
-Notarize the DMG using `notarytool`:
-```bash
-xcrun notarytool submit Pluck-1.0.dmg \
-    --apple-id "your-apple-id@email.com" \
-    --password "your-app-specific-password" \
-    --team-id "AB1234CD56" \
-    --wait
-```
-
-### 4. Staple the Ticket
-Once notarization succeeds, attach the approval ticket directly to the DMG:
-```bash
-xcrun stapler staple Pluck-1.0.dmg
-```
-Now, users downloading `Pluck-1.0.dmg` will be able to open the app without Gatekeeper warnings.
-
----
-
-## Part 2: Automating in GitHub Actions
-
-To make the GitHub Actions workflow automatically sign and notarize your DMG on every tag release, follow these steps:
-
-### Step 1: Export the Signing Certificate
-1. Open **Keychain Access** on your Mac.
-2. Right-click your **Developer ID Application** certificate and select **Export**.
-3. Save it as a `.p12` file (e.g., `certificate.p12`) with a strong password.
-4. Convert the `.p12` file to a Base64 string so it can be stored in GitHub Secrets:
-   ```bash
-   base64 -i certificate.p12 -o certificate.txt
-   ```
-
-### Step 2: Add Secrets to your GitHub Repository
-In your GitHub repository settings, go to **Settings -> Secrets and variables -> Actions**, and add the following repository secrets:
-
-| Secret Name | Description |
+| Secret Name | Value |
 |---|---|
-| `MACOS_CERTIFICATE` | The full contents of `certificate.txt` (the Base64-encoded `.p12` file) |
-| `MACOS_CERTIFICATE_PWD` | The password you used when exporting the `.p12` certificate |
-| `APPLE_ID` | Your Apple ID email address |
-| `APPLE_ID_PASSWORD` | The app-specific password you generated at appleid.apple.com |
-| `APPLE_TEAM_ID` | Your 10-character Apple Developer Team ID |
+| `MACOS_CERTIFICATE` | Base64-encoded `.p12` export of your **Developer ID Application** certificate + private key |
+| `MACOS_CERTIFICATE_PWD` | Password chosen when exporting the `.p12` file |
+| `APPLE_API_KEY_P8` | Contents of the downloaded `AuthKey_<KEY_ID>.p8` file (raw PEM or base64) |
+| `APPLE_API_KEY_ID` | 10-character Key ID from App Store Connect (e.g. `ABC1234DEF`) |
+| `APPLE_API_ISSUER_ID` | UUID Issuer ID from the top of the App Store Connect Keys page |
 
-### Step 3: Update `release.yml`
-Update your `.github/workflows/release.yml` workflow to import the certificate, sign, package, notarize, and staple the DMG. 
+---
 
-Below is the modified release job configuration:
+## One-Time Setup
 
-```yaml
-      # 1. Import Developer Certificate
-      - name: Install Apple Certificate
-        env:
-          BUILD_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE }}
-          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
-          KEYCHAIN_PASSWORD: "temporary-keychain-password"
-        run: |
-          # Create variables
-          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+### 1. Export Your Developer ID Certificate (`.p12`)
 
-          # Import certificate from secrets
-          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode --output "$CERTIFICATE_PATH"
+1. Open **Keychain Access** on your Mac (`login` keychain -> **My Certificates**).
+2. Expand **Developer ID Application: Your Name (TEAM_ID)** and confirm its private key is underneath.
+3. Right-click the certificate -> **Export "Developer ID Application..."**.
+4. Save to `/tmp/pluck-dev-id.p12` with format **Personal Information Exchange (.p12)**.
+5. Enter a strong export password (save it for `MACOS_CERTIFICATE_PWD`).
 
-          # Create temporary keychain
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+### 2. Create an App Store Connect API Key (`.p8`)
 
-          # Import certificate into keychain
-          security import "$CERTIFICATE_PATH" -k "$KEYCHAIN_PATH" -P "$P12_PASSWORD" -T /usr/bin/codesign;
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          
-          # Make keychain default
-          security default-keychain -s "$KEYCHAIN_PATH"
+1. Sign in to [App Store Connect](https://appstoreconnect.apple.com) -> **Users and Access** -> **Integrations** -> **App Store Connect API** -> **Team Keys**.
+   - If you have never created a key, click **Request Access** first.
+2. Click **+** (**Generate API Key**):
+   - **Name**: `Pluck GitHub Releases`
+   - **Access**: **Developer** (sufficient for `notarytool` notarization)
+3. Click **Generate**.
+4. Note the **Issuer ID** (UUID at the top of the table) and the new key's **Key ID** (10 characters).
+5. Click **Download** next to the key to save `AuthKey_<KEY_ID>.p8` (Apple only lets you download it once).
 
-      # 2. Build app bundle
-      - name: Build Application
-        run: |
-          python3 generate_xcodeproj.py
-          xcodebuild -project Pluck.xcodeproj \
-                     -scheme Pluck \
-                     -configuration Release \
-                     -sdk macosx \
-                     build \
-                     CONFIGURATION_BUILD_DIR=${{ github.workspace }}/build/Release
+### 3. Upload Secrets to GitHub
 
-      # 3. Codesign the .app bundle with Hardened Runtime and Entitlements
-      - name: Codesign App
-        run: |
-          codesign --force --options runtime --deep --entitlements Pluck/Pluck.entitlements --sign "Developer ID Application" ${{ github.workspace }}/build/Release/Pluck.app
+Using the GitHub CLI (`gh`):
 
-      # 4. Package as DMG
-      - name: Create DMG Disk Image
-        run: |
-          rm -rf build/DMG
-          mkdir -p build/DMG
-          cp -R build/Release/Pluck.app build/DMG/
-          ln -s /Applications build/DMG/Applications
-          hdiutil create -volname "Pluck" -srcfolder build/DMG -ov -format UDZO Pluck-${{ github.ref_name }}.dmg
-          rm -rf build/DMG
+```bash
+# 1. Certificate (base64, single line) and password
+base64 -i /tmp/pluck-dev-id.p12 | tr -d '\n' | gh secret set MACOS_CERTIFICATE
+gh secret set MACOS_CERTIFICATE_PWD
 
-      # 5. Notarize DMG
-      - name: Notarize DMG
-        run: |
-          xcrun notarytool submit Pluck-${{ github.ref_name }}.dmg \
-            --apple-id "${{ secrets.APPLE_ID }}" \
-            --password "${{ secrets.APPLE_ID_PASSWORD }}" \
-            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
-            --wait
+# 2. App Store Connect API Key
+gh secret set APPLE_API_KEY_P8 < ~/Downloads/AuthKey_<KEY_ID>.p8
+gh secret set APPLE_API_KEY_ID --body "<KEY_ID>"
+gh secret set APPLE_API_ISSUER_ID --body "<ISSUER_ID>"
 
-      # 6. Staple Notarization Ticket to DMG
-      - name: Staple DMG
-        run: |
-          xcrun stapler staple Pluck-${{ github.ref_name }}.dmg
+# 3. Verify all 5 secrets are present
+gh secret list
 
-      # 7. Create ZIP (Optional, signed but unstapled)
-      - name: Create ZIP
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent build/Release/Pluck.app Pluck-${{ github.ref_name }}.zip
-
-      # 8. Create GitHub Release and Upload signed assets
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            Pluck-${{ github.ref_name }}.dmg
-            Pluck-${{ github.ref_name }}.zip
-          name: Release ${{ github.ref_name }}
-          body: |
-            ## Pluck ${{ github.ref_name }}
-            
-            Welcome to the new release of Pluck!
-            
-            ### Installation
-            1. Download `Pluck-${{ github.ref_name }}.dmg` below.
-            2. Double-click to open.
-            3. Drag `Pluck.app` to your `/Applications` folder.
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+# 4. Delete temporary certificate export
+rm -f /tmp/pluck-dev-id.p12
 ```
+
+---
+
+## Triggering a Release
+
+### Standard Release (Recommended)
+
+Run the helper script, which bumps `Pluck/Info.plist`, commits, tags `vX.Y.Z`, and pushes:
+
+```bash
+./scripts/release.sh
+```
+
+### Manual / Pre-Release via GitHub Actions
+
+Trigger a pre-release test build from the CLI without creating a tag first:
+
+```bash
+gh workflow run release.yml -f version=v0.1.1-rc.1 -f prerelease=true
+gh run watch
+```
+
+Tags containing a hyphen (e.g. `v0.1.1-rc.1`, `v0.2.0-beta.1`) are automatically marked as pre-releases.
+
+---
+
+## What the Release Workflow Verifies
+
+Before publishing the GitHub Release, `.github/workflows/release.yml` enforces:
+
+1. **Fail-fast secret check** — aborts immediately if any of the 5 secrets are missing (unless `allow_unsigned=true` is explicitly passed via `workflow_dispatch`).
+2. **Swift 6 strict concurrency & TSan unit tests** (`make test`).
+3. **Universal binary check** — `lipo -info` confirms both `arm64` and `x86_64`.
+4. **Hardened Runtime & entitlements check** — verifies `Pluck.app` carries:
+   - `com.apple.security.device.audio-input` (hardware audio interface capture)
+   - `com.apple.security.cs.disable-library-validation` (loading 3rd-party Audio Units such as Line 6 Helix Native)
+   - `com.apple.security.cs.allow-unsigned-executable-memory` (plugins using dynamic DSP code generation)
+5. **Single-pass Apple Notarization + Stapling** — signs `Pluck.app` and `Pluck-<tag>.dmg`, submits the DMG once to `xcrun notarytool`, dumps `notarytool log` on failure, staples both the DMG and `.app`, and packages the stapled `.app` into `Pluck-<tag>.zip`.
+6. **Gatekeeper & Ticket Validation** — runs `xcrun stapler validate` and `spctl --assess` on both `Pluck.app` and `Pluck-<tag>.dmg`, then writes `SHA256SUMS.txt`.
