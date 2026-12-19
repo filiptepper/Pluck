@@ -108,18 +108,48 @@ private final class MockAudioHardware: AudioHardwareProviding, @unchecked Sendab
 
 private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendable {
     private let lock = NSLock()
-    var activeEngineID: ObjectIdentifier? = nil
-    var componentAvailable = false
-    var configureCount = 0
-    var stopCount = 0
-    var isRunning = false
-    var shouldThrowOnStart = false
-    var configureDelaySeconds: TimeInterval = 0
+    private var _activeEngineID: ObjectIdentifier? = nil
+    private var _componentAvailable = false
+    private var _configureCount = 0
+    private var _stopCount = 0
+    private var _isRunning = false
+    private var _shouldThrowOnStart = false
+    private var _configureDelaySeconds: TimeInterval = 0
+
+    var activeEngineID: ObjectIdentifier? {
+        get { lock.withLock { _activeEngineID } }
+        set { lock.withLock { _activeEngineID = newValue } }
+    }
+
+    var componentAvailable: Bool {
+        get { lock.withLock { _componentAvailable } }
+        set { lock.withLock { _componentAvailable = newValue } }
+    }
+
+    var configureCount: Int {
+        lock.withLock { _configureCount }
+    }
+
+    var stopCount: Int {
+        lock.withLock { _stopCount }
+    }
+
+    var isRunning: Bool {
+        lock.withLock { _isRunning }
+    }
+
+    var shouldThrowOnStart: Bool {
+        get { lock.withLock { _shouldThrowOnStart } }
+        set { lock.withLock { _shouldThrowOnStart = newValue } }
+    }
+
+    var configureDelaySeconds: TimeInterval {
+        get { lock.withLock { _configureDelaySeconds } }
+        set { lock.withLock { _configureDelaySeconds = newValue } }
+    }
 
     func isComponentAvailable(_ desc: AudioComponentDescription) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return componentAvailable
+        lock.withLock { _componentAvailable }
     }
 
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void) {
@@ -141,23 +171,24 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
         ringBuffer: AudioRingBuffer,
         shouldStart: Bool
     ) throws {
-        if configureDelaySeconds > 0 {
-            Thread.sleep(forTimeInterval: configureDelaySeconds)
+        let delay = configureDelaySeconds
+        if delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
         }
-        lock.lock()
-        defer { lock.unlock() }
-        configureCount += 1
-        if shouldThrowOnStart {
-            throw NSError(domain: "MockAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Simulated start error"])
+        try lock.withLock {
+            _configureCount += 1
+            if _shouldThrowOnStart {
+                throw NSError(domain: "MockAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Simulated start error"])
+            }
+            _isRunning = shouldStart
         }
-        isRunning = shouldStart
     }
 
     func stopAll() {
-        lock.lock()
-        defer { lock.unlock() }
-        stopCount += 1
-        isRunning = false
+        lock.withLock {
+            _stopCount += 1
+            _isRunning = false
+        }
     }
 }
 
