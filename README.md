@@ -32,17 +32,14 @@ It decouples input and output routing, letting you plug your guitar into any phy
 
 ## Installation (Pre-built Release)
 
-1. Download the latest `Pluck-<version>.dmg` from the [Releases](https://github.com/filiptepper/Pluck/releases) page.
-2. Drag `Pluck.app` into `/Applications`.
-3. **macOS 15 (Sequoia) Gatekeeper notice**:
-   Because Pluck is open-source and ad-hoc signed, macOS 15 Sequoia may block opening by default. Clear the quarantine flag once in Terminal:
-   ```bash
-   xattr -cr /Applications/Pluck.app
-   ```
-   *(On macOS 14 Sonoma or earlier: Open **System Settings** -> **Privacy & Security** and click **Open Anyway**).*
+Official releases are **Developer ID signed, notarized, Universal binaries** (Apple Silicon & Intel):
 
-### Troubleshooting: Silent Input After Updating Pluck
-Because open-source releases are ad-hoc signed, replacing `/Applications/Pluck.app` with a newer version changes its code signature hash. On macOS 14+, this can invalidate your previous Microphone permission grant even if the checkbox appears enabled. If you get no input signal after an update, toggle **System Settings -> Privacy & Security -> Microphone -> Pluck** off and back on, or run:
+1. Download the latest `Pluck-<version>.dmg` from the [Releases](https://github.com/filiptepper/Pluck/releases) page.
+2. Open the `.dmg` and drag `Pluck.app` into `/Applications`.
+3. Launch **Pluck** and grant Microphone access when prompted (required by macOS to read your guitar audio interface).
+
+### Troubleshooting: Silent Input After Updating
+If you get no input signal after replacing `Pluck.app` (especially with locally built / unsigned builds), toggle **System Settings -> Privacy & Security -> Microphone -> Pluck** off and back on, or run:
 ```bash
 tccutil reset Microphone pl.tepper.Pluck
 ```
@@ -120,9 +117,11 @@ Pluck does not track bulky `.xcodeproj` bundles in Git. Instead, it generates a 
 
 ---
 
-## Contributing
+## Feedback & Contributing
 
-Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on code style, concurrency rules, and PR workflow.
+Found a bug, hit a weird audio interface quirk, or have an idea? Please open an issue on [GitHub Issues](https://github.com/filiptepper/Pluck/issues) — every report helps!
+
+Pull requests are very welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on code style, concurrency rules, and PR workflow.
 
 ---
 
