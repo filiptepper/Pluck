@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Pluck is a lightweight, dedicated macOS host application built for running the **Line 6 Helix Native** Audio Unit (AU) plugin for ultra-low-latency live guitar playing.
+Pluck is a lightweight, dedicated macOS host application built for running the **Line 6 Helix Stadium Native** or **Helix Native** Audio Unit (AU) plugin for ultra-low-latency live guitar playing. If both are installed, Pluck loads Helix Stadium Native.
 
 It decouples input and output routing, letting you plug your guitar into any physical audio interface (e.g. Focusrite Scarlett, iRig, MOTU) and route processed output directly to any output device (headphones, studio monitors, or Multi-Output configurations) without requiring manual aggregate device setup in Audio MIDI Setup.
 
@@ -15,9 +15,9 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **Adaptive Clock Drift Protection**: Monitors fill levels between independent input and output hardware clocks, preventing buffer underruns while maintaining minimal latency.
 - **Flexible Channel Routing**: Select any physical input channel (e.g. Input 1 or Input 2) and route to stereo or multi-channel outputs with automatic channel mirroring.
 - **Hardware-Clamped Buffer Sizes**: Select buffer frame sizes (32, 64, 128, 256, 512 samples) automatically validated and clamped to your output device's supported hardware range, with live round-trip latency display.
-- **State & Tone Persistence**: Automatically saves and restores your selected input/output devices, input channel, buffer size, and active Line 6 Helix Native tone preset.
+- **State & Tone Persistence**: Automatically saves and restores your selected input/output devices, input channel, buffer size, and active Line 6 Helix tone preset. Helix Stadium Native and Helix Native each keep their own saved preset.
 - **Real-Time VU Meters**: Thread-safe atomic level meters with dBFS readout and peak monitoring.
-- **Native Plugin GUI**: Dynamically locates and embeds the native Line 6 Helix Native (`aumf/6HPA/LSIX`) editor interface.
+- **Native Plugin GUI**: Dynamically locates and embeds the native Line 6 Helix Stadium Native (`aumf/6C63/LSIX`) or Helix Native (`aumf/6HPA/LSIX`) editor interface, preferring Stadium when both are installed.
 - **Instant Panic Mute**: One-click and keyboard shortcut (`Cmd+.`) panic button to mute all audio and stop the engine immediately.
 
 ---
@@ -25,7 +25,7 @@ It decouples input and output routing, letting you plug your guitar into any phy
 ## Prerequisites
 
 - **macOS**: 12.0 (Monterey) or later
-- **Audio Plugin**: Line 6 Helix Native Audio Unit (`.component`) installed on your system.
+- **Audio Plugin**: Line 6 Helix Stadium Native or Helix Native Audio Unit (`.component`) installed on your system.
 - **Xcode**: Command Line Tools installed (Xcode 14 or later) if building from source.
 
 ---
@@ -95,7 +95,7 @@ Pluck does not track bulky `.xcodeproj` bundles in Git. Instead, it generates a 
 [ AVAudioSourceNode ]
            │
            ▼
-[ Line 6 Helix Native AU ] (Stereo Processing)
+[ Line 6 Helix Stadium Native / Helix Native AU ] (Stereo Processing)
            │
            ▼
 [ AVAudioEngine OutputNode ] (Multi-Channel Mirroring)
@@ -106,7 +106,7 @@ Pluck does not track bulky `.xcodeproj` bundles in Git. Instead, it generates a 
 
 1. **Input Stage:** An `AUHAL` audio unit attaches directly to the selected hardware input device on Element 1. It extracts the chosen mono input channel and writes incoming samples into a lock-free single-producer single-consumer ring buffer.
 2. **Buffering & Drift:** The ring buffer uses monotonic atomic counters (`OSAtomicAdd64Barrier` / CAS) with wrap-around masking. When independent hardware clocks drift, an adaptive latency window adjusts read pointers without stalling audio.
-3. **Processing & Output:** `AVAudioSourceNode` pulls samples from the ring buffer, feeding them into `AVAudioEngine`. Audio passes through the Line 6 Helix Native Audio Unit, through volume/metering taps, and into the hardware output device.
+3. **Processing & Output:** `AVAudioSourceNode` pulls samples from the ring buffer, feeding them into `AVAudioEngine`. Audio passes through the Line 6 Helix Audio Unit, through volume/metering taps, and into the hardware output device.
 
 ---
 

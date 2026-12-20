@@ -5,6 +5,55 @@ import AudioToolbox
 import Accelerate
 import os
 
+/// A Line 6 Helix Audio Unit that Pluck can host.
+public enum HelixPlugin: CaseIterable, Sendable {
+    /// Line 6 Helix Stadium Native (`aumf/6C63/LSIX`).
+    case stadiumNative
+    /// Line 6 Helix Native (`aumf/6HPA/LSIX`).
+    case native
+
+    /// Plugins in the order Pluck tries to load them: Stadium first, then Helix Native.
+    public static let preferenceOrder: [HelixPlugin] = [.stadiumNative, .native]
+
+    /// Line 6's four-character manufacturer code, `'LSIX'`.
+    static let manufacturerCode: OSType = 0x4c534958
+
+    /// Human-readable product name shown in the UI and diagnostics.
+    public var displayName: String {
+        switch self {
+        case .stadiumNative: return "Helix Stadium Native"
+        case .native: return "Helix Native"
+        }
+    }
+
+    /// The Audio Unit's four-character subtype code.
+    public var subType: OSType {
+        switch self {
+        case .stadiumNative: return 0x36433633 // '6C63'
+        case .native: return 0x36485041        // '6HPA'
+        }
+    }
+
+    /// The component description used to find and instantiate the Audio Unit.
+    public var componentDescription: AudioComponentDescription {
+        AudioComponentDescription(
+            componentType: kAudioUnitType_MusicEffect,
+            componentSubType: subType,
+            componentManufacturer: Self.manufacturerCode,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+    }
+
+    /// File name of this plugin's saved preset. Helix Native keeps the original name so existing tones carry over.
+    public var presetFileName: String {
+        switch self {
+        case .stadiumNative: return "preset-stadium.plist"
+        case .native: return "preset.plist"
+        }
+    }
+}
+
 /// Strongly typed lifecycle state for `AudioEngineManager`.
 public enum EngineState: Equatable, Sendable {
     case idle
@@ -19,9 +68,9 @@ public enum EngineState: Equatable, Sendable {
         case .idle:
             return "Ready. Select devices and Start Engine."
         case .loadingPlugin:
-            return "Loading Helix Native..."
+            return "Loading Helix plugin..."
         case .ready:
-            return "Helix Native loaded."
+            return "Helix plugin loaded."
         case .starting:
             return "Starting Audio Engine..."
         case .running:
@@ -209,7 +258,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         stopAll()
 
         guard let au = audioUnit else {
-            throw NSError(domain: "LiveAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Helix Native Audio Unit is not loaded."])
+            throw NSError(domain: "LiveAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Helix Audio Unit is not loaded."])
         }
 
         let newEngine = AVAudioEngine()
@@ -457,22 +506,20 @@ private final class AudioQueueWorker: @unchecked Sendable {
         }
     }
 
+    /// Installed Helix plugins, most preferred first.
+    private func availablePlugins() -> [HelixPlugin] {
+        HelixPlugin.preferenceOrder.filter { backend.isComponentAvailable($0.componentDescription) }
+    }
+
     private func loadHelixUnitIfNeeded(completion: @escaping @Sendable (AVAudioUnit?) -> Void) {
         if let existing = helixUnit {
             completion(existing)
             return
         }
 
-        let desc = AudioComponentDescription(
-            componentType: kAudioUnitType_MusicEffect,
-            componentSubType: 0x36485041,      // '6HPA' (Helix Native)
-            componentManufacturer: 0x4c534958, // 'LSIX' (Line 6)
-            componentFlags: 0,
-            componentFlagsMask: 0
-        )
-
-        guard backend.isComponentAvailable(desc) else {
-            logger.warning("Helix Native Audio Unit not found on system.")
+        let candidates = availablePlugins()
+        guard !candidates.isEmpty else {
+            logger.warning("No Helix Audio Unit (Helix Stadium Native or Helix Native) found on system.")
             let owner = self.owner
             let running = self.desiredRunning
             Task { @MainActor in
@@ -482,25 +529,42 @@ private final class AudioQueueWorker: @unchecked Sendable {
             return
         }
 
-        backend.instantiateAudioUnit(desc) { [weak self] audioUnit, error in
+        instantiateFirstLoadable(from: candidates[...], lastErrorMessage: nil, completion: completion)
+    }
+
+    /// Instantiates the first candidate that loads, falling back to the next one when instantiation fails.
+    private func instantiateFirstLoadable(
+        from candidates: ArraySlice<HelixPlugin>,
+        lastErrorMessage: String?,
+        completion: @escaping @Sendable (AVAudioUnit?) -> Void
+    ) {
+        guard let plugin = candidates.first else {
+            let msg = lastErrorMessage ?? "Unknown error"
+            let owner = self.owner
+            Task { @MainActor in
+                owner?.handleHelixLoadFailureOnMain(message: "Load failed: \(msg)")
+            }
+            completion(nil)
+            return
+        }
+        let remaining = candidates.dropFirst()
+
+        backend.instantiateAudioUnit(plugin.componentDescription) { [weak self] audioUnit, error in
             guard let self = self else { return }
             self.audioQueue.async {
                 guard let au = audioUnit else {
                     let msg = error?.localizedDescription ?? "Unknown error"
-                    self.logger.error("Failed to instantiate Helix Native: \(msg, privacy: .public)")
-                    let owner = self.owner
-                    Task { @MainActor in
-                        owner?.handleHelixLoadFailureOnMain(message: "Load failed: \(msg)")
-                    }
-                    completion(nil)
+                    self.logger.error("Failed to instantiate \(plugin.displayName, privacy: .public): \(msg, privacy: .public)")
+                    self.instantiateFirstLoadable(from: remaining, lastErrorMessage: msg, completion: completion)
                     return
                 }
 
+                self.logger.info("Loaded \(plugin.displayName, privacy: .public) Audio Unit.")
                 self.helixUnit = au
                 self.backend.preparePassively(audioUnit: au, ringBuffer: self.ringBuffer)
                 let owner = self.owner
                 Task { @MainActor in
-                    owner?.handleHelixLoadedOnMain(unit: au)
+                    owner?.handleHelixLoadedOnMain(unit: au, plugin: plugin)
                     self.audioQueue.async {
                         completion(au)
                     }
@@ -523,14 +587,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
         }
 
         if helixUnit == nil {
-            let desc = AudioComponentDescription(
-                componentType: kAudioUnitType_MusicEffect,
-                componentSubType: 0x36485041,
-                componentManufacturer: 0x4c534958,
-                componentFlags: 0,
-                componentFlagsMask: 0
-            )
-            if backend.isComponentAvailable(desc) {
+            if !availablePlugins().isEmpty {
                 loadHelixUnitIfNeeded { [weak self] au in
                     guard let self = self, au != nil else { return }
                     self.configureAndRun(version: version, snapshot: snapshot)
@@ -649,13 +706,15 @@ private final class AudioQueueWorker: @unchecked Sendable {
     }
 }
 
-/// Manages audio hardware routing, Line 6 Helix Native AU hosting, preset persistence, and metering.
+/// Manages audio hardware routing, Line 6 Helix AU hosting (Helix Stadium Native preferred over Helix Native), preset persistence, and metering.
 @MainActor
 public final class AudioEngineManager: ObservableObject {
     public let meterModel = AudioMeterModel()
 
     @Published public private(set) var engineState: EngineState = .idle
     @Published public private(set) var helixUnit: AVAudioUnit? = nil
+    /// The Helix plugin that was loaded, or `nil` until one loads.
+    @Published public private(set) var activePlugin: HelixPlugin? = nil
     @Published public private(set) var availableDevices: [AudioDevice] = []
     @Published public private(set) var isHelixAvailable: Bool = true
     @Published public private(set) var micPermissionDenied: Bool = false
@@ -663,7 +722,12 @@ public final class AudioEngineManager: ObservableObject {
 
     public var isRunning: Bool { engineState == .running }
     public var isBusy: Bool { engineState == .loadingPlugin || engineState == .starting }
-    public var statusMessage: String { engineState.statusText }
+    public var statusMessage: String {
+        if engineState == .ready, let plugin = activePlugin {
+            return "\(plugin.displayName) loaded."
+        }
+        return engineState.statusText
+    }
 
     public var hasAcousticFeedbackRisk: Bool {
         guard let input = selectedInputDevice, let output = selectedOutputDevice else { return false }
@@ -835,7 +899,8 @@ public final class AudioEngineManager: ObservableObject {
 
     // MARK: - Persistence
 
-    public var pluginStateURL: URL? {
+    /// Location of the saved preset for `plugin`. Each plugin has its own file, since their states are not interchangeable.
+    public func pluginStateURL(for plugin: HelixPlugin) -> URL? {
         let baseDir: URL
         if let custom = customStateDirectoryURL {
             baseDir = custom
@@ -848,13 +913,15 @@ public final class AudioEngineManager: ObservableObject {
         if !fileManager.fileExists(atPath: baseDir.path) {
             try? fileManager.createDirectory(at: baseDir, withIntermediateDirectories: true)
         }
-        return baseDir.appendingPathComponent("preset.plist")
+        return baseDir.appendingPathComponent(plugin.presetFileName)
     }
 
+    /// Saves the active plugin's full state to that plugin's preset file.
     public func savePluginState() {
         guard let au = helixUnit?.auAudioUnit,
+              let plugin = activePlugin,
               let state = au.fullState,
-              let url = pluginStateURL else { return }
+              let url = pluginStateURL(for: plugin) else { return }
         do {
             let data = try PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
             try data.write(to: url, options: .atomic)
@@ -864,8 +931,9 @@ public final class AudioEngineManager: ObservableObject {
         }
     }
 
-    public func restorePluginState(to unit: AVAudioUnit) {
-        if let url = pluginStateURL, fileManager.fileExists(atPath: url.path) {
+    /// Restores `plugin`'s saved preset (if any) into `unit` and applies the bypass setting.
+    public func restorePluginState(to unit: AVAudioUnit, plugin: HelixPlugin) {
+        if let url = pluginStateURL(for: plugin), fileManager.fileExists(atPath: url.path) {
             do {
                 let data = try Data(contentsOf: url)
                 if let state = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
@@ -881,7 +949,7 @@ public final class AudioEngineManager: ObservableObject {
 
     // MARK: - Lifecycle
 
-    /// Passively activates device listeners and loads the Helix Native AU editor without mutating hardware settings.
+    /// Passively activates device listeners and loads the preferred Helix AU editor without mutating hardware settings.
     public func activate() {
         guard !isActivated else { return }
         isActivated = true
@@ -996,7 +1064,8 @@ public final class AudioEngineManager: ObservableObject {
         - App Version: \(appVersion) (\(buildNumber))
         - macOS: \(osVersion)
         - Engine State: \(engineState.statusText)
-        - Helix Native Available: \(isHelixAvailable)
+        - Helix Plugin Available: \(isHelixAvailable)
+        - Helix Plugin: \(activePlugin?.displayName ?? "None")
         - Input Device: \(selectedInputDevice?.name ?? "None") [\(selectedInputDevice?.uid ?? "-")] (Ch \(selectedInputChannel + 1), \(Int(selectedInputDevice?.sampleRate ?? 0)) Hz)
         - Output Device: \(selectedOutputDevice?.name ?? "None") [\(selectedOutputDevice?.uid ?? "-")] (\(Int(selectedOutputDevice?.sampleRate ?? 0)) Hz, multiOut=\(selectedOutputDevice?.isMultiOutput ?? false))
         - Buffer Size: \(selectedBufferSize) samples
@@ -1010,7 +1079,7 @@ public final class AudioEngineManager: ObservableObject {
     fileprivate func handleHelixUnavailableOnMain(whileRunning: Bool) {
         isHelixAvailable = false
         if !whileRunning {
-            engineState = .error("Helix Native not installed.")
+            engineState = .error("No Helix plugin installed.")
         }
     }
 
@@ -1018,9 +1087,10 @@ public final class AudioEngineManager: ObservableObject {
         engineState = .error(message)
     }
 
-    fileprivate func handleHelixLoadedOnMain(unit: AVAudioUnit) {
+    fileprivate func handleHelixLoadedOnMain(unit: AVAudioUnit, plugin: HelixPlugin) {
         isHelixAvailable = true
-        restorePluginState(to: unit)
+        restorePluginState(to: unit, plugin: plugin)
+        activePlugin = plugin
         helixUnit = unit
         if engineState == .loadingPlugin {
             engineState = .ready
