@@ -67,17 +67,7 @@ struct ContentView: View {
                 }
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button(action: {
-                    isSidebarCollapsed.toggle()
-                }) {
-                    Image(systemName: "sidebar.left")
-                }
-                .help(isSidebarCollapsed ? "Show Sidebar (⌃⌘S)" : "Hide Sidebar (⌃⌘S)")
-                .accessibilityLabel(isSidebarCollapsed ? "Show Sidebar" : "Hide Sidebar")
-            }
-        }
+        .modifier(SidebarToolbar(isSidebarCollapsed: $isSidebarCollapsed))
         .onAppear {
             manager.activate()
         }
@@ -342,5 +332,29 @@ struct ContentView: View {
         .frame(minWidth: 600, maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(NSColor.underPageBackgroundColor))
         .clipped()
+    }
+}
+
+/// Puts the sidebar toggle in the window's title bar, without the Liquid Glass capsule that
+/// macOS 26 and later draw behind toolbar items, so the button stays flat.
+private struct SidebarToolbar: ViewModifier {
+    @Binding var isSidebarCollapsed: Bool
+
+    func body(content: Content) -> some View {
+        // Toolbar builders can't branch on availability before macOS 13, so branch here.
+        if #available(macOS 26.0, *) {
+            content.toolbar {
+                ToolbarItem(placement: .navigation) {
+                    SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+        } else {
+            content.toolbar {
+                ToolbarItem(placement: .navigation) {
+                    SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
+                }
+            }
+        }
     }
 }
