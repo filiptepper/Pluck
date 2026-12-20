@@ -88,7 +88,7 @@ struct PluckApp: App {
             }
         }
         .windowStyle(.titleBar)
-        .windowToolbarStyle(.unifiedCompact)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .commands {
             CommandGroup(after: .appInfo) {
                 if let updateController = appDelegate.updateController {

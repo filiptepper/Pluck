@@ -67,7 +67,7 @@ struct ContentView: View {
                 }
             }
         }
-        .modifier(SidebarToolbar(isSidebarCollapsed: $isSidebarCollapsed))
+        .modifier(TitleBarToolbar(isSidebarCollapsed: $isSidebarCollapsed, manager: manager))
         .onAppear {
             manager.activate()
         }
@@ -335,26 +335,28 @@ struct ContentView: View {
     }
 }
 
-/// Puts the sidebar toggle in the window's title bar, without the Liquid Glass capsule that
-/// macOS 26 and later draw behind toolbar items, so the button stays flat.
-private struct SidebarToolbar: ViewModifier {
+/// Puts the sidebar and engine toggles in the window's title bar, without the Liquid Glass
+/// capsule that macOS 26 and later draw behind toolbar items, so the buttons stay flat.
+private struct TitleBarToolbar: ViewModifier {
     @Binding var isSidebarCollapsed: Bool
+    @ObservedObject var manager: AudioEngineManager
 
     func body(content: Content) -> some View {
         // Toolbar builders can't branch on availability before macOS 13, so branch here.
         if #available(macOS 26.0, *) {
             content.toolbar {
-                ToolbarItem(placement: .navigation) {
-                    SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
-                }
-                .sharedBackgroundVisibility(.hidden)
+                ToolbarItemGroup(placement: .navigation) { buttons }
+                    .sharedBackgroundVisibility(.hidden)
             }
         } else {
             content.toolbar {
-                ToolbarItem(placement: .navigation) {
-                    SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
-                }
+                ToolbarItemGroup(placement: .navigation) { buttons }
             }
         }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
+        EngineToggleButton(manager: manager)
     }
 }

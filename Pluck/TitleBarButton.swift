@@ -1,32 +1,42 @@
 import SwiftUI
 import AppKit
 
-/// Title-bar button that collapses and expands the main window's sidebar.
+/// Flat icon button for the window's title bar.
 ///
-/// It is drawn flat (no bezel or Liquid Glass capsule), with a soft rounded highlight on
+/// It is drawn without a bezel or Liquid Glass capsule, with a soft rounded highlight on
 /// hover and press, and shows a styled tooltip with its keyboard shortcut shortly after the
 /// pointer rests on it, instead of the system tooltip's long delay.
-struct SidebarToggleButton: View {
-    /// Whether the sidebar is currently collapsed; toggled by the button.
-    @Binding var isCollapsed: Bool
+struct TitleBarIconButton: View {
+    /// SF Symbol name for the icon.
+    let systemImage: String
+    /// Tooltip and accessibility label.
+    let title: String
+    /// Keys of the shortcut that does the same thing, drawn as keycaps in the tooltip.
+    let shortcut: [String]
+    /// Icon colour while the pointer is not over the button; `nil` uses the secondary colour.
+    var tint: Color? = nil
+    let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
     @State private var isTooltipShown = false
 
     /// How long the pointer must rest on the button before the tooltip appears.
     private static let tooltipDelayNanoseconds: UInt64 = 150_000_000
 
-    private var title: String { isCollapsed ? "Show Sidebar" : "Hide Sidebar" }
+    private var iconColor: Color {
+        if let tint { return tint }
+        return isHovering && isEnabled ? .primary : .secondary
+    }
 
     var body: some View {
-        Button(action: {
-            isCollapsed.toggle()
-        }) {
-            Image(systemName: "sidebar.left")
+        Button(action: action) {
+            Image(systemName: systemImage)
                 .font(.system(size: 14, weight: .regular))
-                .foregroundColor(isHovering ? .primary : .secondary)
+                .foregroundColor(iconColor)
+                .opacity(isEnabled ? 1 : 0.4)
         }
-        .buttonStyle(FlatToolbarButtonStyle(isHovering: isHovering))
+        .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering && isEnabled))
         .onHover { isHovering = $0 }
         .task(id: isHovering) {
             guard isHovering else {
@@ -40,21 +50,54 @@ struct SidebarToggleButton: View {
         }
         .background(
             TooltipPresenter(isPresented: isTooltipShown) {
-                TooltipLabel(title: title, shortcut: ["⌃", "⌘", "S"])
+                TooltipLabel(title: title, shortcut: shortcut)
             }
         )
         .accessibilityLabel(title)
-        .accessibilityHint("Control-Command-S")
+    }
+}
+
+/// Title-bar button that collapses and expands the main window's sidebar (⌃⌘S).
+struct SidebarToggleButton: View {
+    /// Whether the sidebar is currently collapsed; toggled by the button.
+    @Binding var isCollapsed: Bool
+
+    var body: some View {
+        TitleBarIconButton(systemImage: "sidebar.left",
+                           title: isCollapsed ? "Show Sidebar" : "Hide Sidebar",
+                           shortcut: ["⌃", "⌘", "S"]) {
+            isCollapsed.toggle()
+        }
+    }
+}
+
+/// Title-bar button that starts and stops the audio engine (⌃Space), mirroring the
+/// sidebar's Start/Stop Engine button. The stop icon is red while the engine runs.
+struct EngineToggleButton: View {
+    @ObservedObject var manager: AudioEngineManager
+
+    var body: some View {
+        TitleBarIconButton(systemImage: manager.isRunning ? "stop.fill" : "play.fill",
+                           title: manager.isRunning ? "Stop Engine" : "Start Engine",
+                           shortcut: ["⌃", "Space"],
+                           tint: manager.isRunning ? .red : nil) {
+            if manager.isRunning {
+                manager.stopEngine()
+            } else {
+                manager.startEngine()
+            }
+        }
+        .disabled(manager.isBusy || !manager.hasAnySupportedPlugin)
     }
 }
 
 /// Borderless icon button style: no bezel, just a rounded highlight on hover and press.
 private struct FlatToolbarButtonStyle: ButtonStyle {
-    /// Whether the pointer is over the button.
-    var isHovering: Bool
+    /// Whether to draw the hover highlight.
+    var isHighlighted: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        let opacity: Double = configuration.isPressed ? 0.16 : (isHovering ? 0.08 : 0)
+        let opacity: Double = configuration.isPressed ? 0.16 : (isHighlighted ? 0.08 : 0)
         return configuration.label
             .frame(width: 30, height: 24)
             .contentShape(Rectangle())
@@ -80,6 +123,7 @@ private struct TooltipLabel: View {
                     Text(key)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(.secondary)
+                        .padding(.horizontal, key.count > 1 ? 5 : 0)
                         .frame(minWidth: 18, minHeight: 18)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
