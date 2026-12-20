@@ -211,6 +211,8 @@ struct ContentView: View {
                     .frame(width: 250)
                     .padding(20)
                 }
+                // Keep scrolled content from drawing up under the window's title bar.
+                .clipped()
 
                 Divider()
 
