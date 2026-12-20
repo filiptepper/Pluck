@@ -18,6 +18,7 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **State & Tone Persistence**: Automatically saves and restores your selected input/output devices, input channel, buffer size, and active Line 6 Helix tone preset. Helix Stadium Native and Helix Native each keep their own saved preset.
 - **Real-Time VU Meters**: Thread-safe atomic level meters with dBFS readout and peak monitoring.
 - **Native Plugin GUI**: Dynamically locates and embeds the native Line 6 Helix Stadium Native (`aumf/6C63/LSIX`) or Helix Native (`aumf/6HPA/LSIX`) editor interface, preferring Stadium when both are installed.
+- **Plugin Picker**: The sidebar's **PLUGIN** menu lists only the supported plugins installed on your Mac, and switches between them live (the engine restarts if it was running). Your choice is remembered. Supported plugins are listed in `HostedPlugin` in [AudioEngineManager.swift](Pluck/AudioEngineManager.swift); adding one takes its Audio Unit codes from `auval -a`.
 - **Instant Panic Mute**: One-click and keyboard shortcut (`Cmd+.`) panic button to mute all audio and stop the engine immediately.
 
 ---

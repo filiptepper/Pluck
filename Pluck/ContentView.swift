@@ -10,6 +10,10 @@ struct ContentView: View {
         return sizes.sorted()
     }
 
+    private var supportedPluginList: String {
+        HostedPlugin.preferenceOrder.map { "\($0.vendor) \($0.displayName)" }.joined(separator: ", ")
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             // Sidebar (Left Controls)
@@ -81,6 +85,34 @@ struct ContentView: View {
                     .italic()
                     .frame(maxWidth: .infinity, alignment: .center)
                     .multilineTextAlignment(.center)
+
+                Divider()
+
+                // Plugin Selection (lists installed plugins only)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("PLUGIN")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.secondary)
+
+                    if manager.installedPlugins.isEmpty {
+                        Text(manager.isHelixAvailable ? "Scanning..." : "No supported plugin installed")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Picker("", selection: $manager.selectedPlugin) {
+                            if manager.selectedPlugin == nil {
+                                Text("Loading...").tag(nil as HostedPlugin?)
+                            }
+                            ForEach(manager.installedPlugins, id: \.self) { plugin in
+                                Text(plugin.displayName).tag(plugin as HostedPlugin?)
+                            }
+                        }
+                        .labelsHidden()
+                        .disabled(manager.isBusy)
+                        .accessibilityLabel("Plugin")
+                        .help("Choose which installed plugin Pluck hosts. Each plugin keeps its own saved preset.")
+                    }
+                }
 
                 Divider()
 
@@ -208,9 +240,9 @@ struct ContentView: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 48))
                             .foregroundColor(.orange)
-                        Text("Helix Not Found")
+                        Text("No Supported Plugin Found")
                             .font(.title.weight(.bold))
-                        Text("Pluck requires the Line 6 Helix Stadium Native or Helix Native Audio Unit plugin to function. Please install one and restart the app.")
+                        Text("Pluck needs one of these Audio Unit plugins: \(supportedPluginList). Please install one and restart the app.")
                             .font(.body)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)

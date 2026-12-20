@@ -111,6 +111,7 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     private var _activeEngineID: ObjectIdentifier? = nil
     private var _availableSubTypes: Set<OSType> = []
     private var _instantiatedSubTypes: [OSType] = []
+    private var _loadableSubTypes: Set<OSType> = []
     private var _configureCount = 0
     private var _stopCount = 0
     private var _isRunning = false
@@ -126,6 +127,12 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     var availableSubTypes: Set<OSType> {
         get { lock.withLock { _availableSubTypes } }
         set { lock.withLock { _availableSubTypes = newValue } }
+    }
+
+    /// AU subtypes that instantiate successfully (as a stand-in `AVAudioUnitDelay`); all others fail.
+    var loadableSubTypes: Set<OSType> {
+        get { lock.withLock { _loadableSubTypes } }
+        set { lock.withLock { _loadableSubTypes = newValue } }
     }
 
     /// AU subtypes passed to `instantiateAudioUnit`, in call order.
@@ -160,7 +167,14 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     }
 
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void) {
-        lock.withLock { _instantiatedSubTypes.append(desc.componentSubType) }
+        let loadable = lock.withLock {
+            _instantiatedSubTypes.append(desc.componentSubType)
+            return _loadableSubTypes.contains(desc.componentSubType)
+        }
+        if loadable {
+            completion(AVAudioUnitDelay(), nil)
+            return
+        }
         completion(nil, NSError(domain: "MockAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Mock AU unavailable"]))
     }
 
@@ -203,6 +217,12 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
 // MARK: - Test Suite
 
 final class PluckTests: XCTestCase {
+
+    private func makeTempDirectory() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
 
     private func makeIsolatedDefaults() -> UserDefaults {
         let suite = "pl.tepper.PluckTests.\(UUID().uuidString)"
@@ -521,31 +541,43 @@ final class PluckTests: XCTestCase {
         XCTAssertFalse(standardDevice.isMultiOutput)
     }
 
-    // MARK: - Helix Plugin Selection Tests
+    // MARK: - Plugin Selection Tests
 
-    func testHelixPluginDescriptors() {
-        XCTAssertEqual(HelixPlugin.preferenceOrder, [.stadiumNative, .native])
-        XCTAssertEqual(HelixPlugin.stadiumNative.subType, 0x36433633) // '6C63'
-        XCTAssertEqual(HelixPlugin.native.subType, 0x36485041)        // '6HPA'
-        for plugin in HelixPlugin.allCases {
-            let desc = plugin.componentDescription
-            XCTAssertEqual(desc.componentType, kAudioUnitType_MusicEffect)
-            XCTAssertEqual(desc.componentManufacturer, 0x4c534958) // 'LSIX'
-            XCTAssertEqual(desc.componentSubType, plugin.subType)
+    func testHostedPluginDescriptors() {
+        XCTAssertEqual(Array(HostedPlugin.preferenceOrder.prefix(2)), [.helixStadiumNative, .helixNative])
+        XCTAssertEqual(Set(HostedPlugin.preferenceOrder), Set(HostedPlugin.allCases), "Every plugin must have a place in the preference order.")
+
+        for plugin in [HostedPlugin.helixStadiumNative, .helixNative] {
+            XCTAssertEqual(plugin.componentType, kAudioUnitType_MusicEffect) // 'aumf'
+            XCTAssertEqual(plugin.manufacturer, 0x4c534958)                  // 'LSIX'
         }
+        XCTAssertEqual(HostedPlugin.helixStadiumNative.subType, 0x36433633) // '6C63'
+        XCTAssertEqual(HostedPlugin.helixNative.subType, 0x36485041)        // '6HPA'
+
+        for plugin in HostedPlugin.allCases {
+            let desc = plugin.componentDescription
+            XCTAssertEqual(desc.componentType, plugin.componentType)
+            XCTAssertEqual(desc.componentSubType, plugin.subType)
+            XCTAssertEqual(desc.componentManufacturer, plugin.manufacturer)
+            XCTAssertEqual(HostedPlugin(rawValue: plugin.rawValue), plugin)
+        }
+
+        let identities = HostedPlugin.allCases.map { "\($0.componentType)/\($0.subType)/\($0.manufacturer)" }
+        XCTAssertEqual(Set(identities).count, HostedPlugin.allCases.count, "AU identities must be unique.")
+        XCTAssertEqual(Set(HostedPlugin.allCases.map(\.presetFileName)).count, HostedPlugin.allCases.count, "Preset files must be unique.")
     }
 
     @MainActor
     func testPrefersStadiumWhenBothInstalledThenFallsBackToNative() async throws {
         let backend = MockAudioBackend()
-        backend.availableSubTypes = [HelixPlugin.native.subType, HelixPlugin.stadiumNative.subType]
+        backend.availableSubTypes = [HostedPlugin.helixNative.subType, HostedPlugin.helixStadiumNative.subType]
         let manager = AudioEngineManager(hardware: MockAudioHardware(devices: []), backend: backend, userDefaults: makeIsolatedDefaults())
 
         manager.activate()
         try await Task.sleep(nanoseconds: 200_000_000)
 
         // The mock never yields an AU, so Stadium is tried first, then Helix Native as the fallback.
-        XCTAssertEqual(backend.instantiatedSubTypes, [HelixPlugin.stadiumNative.subType, HelixPlugin.native.subType])
+        XCTAssertEqual(backend.instantiatedSubTypes, [HostedPlugin.helixStadiumNative.subType, HostedPlugin.helixNative.subType])
         XCTAssertTrue(manager.isHelixAvailable)
         XCTAssertNil(manager.activePlugin)
         XCTAssertEqual(manager.engineState, .error("Load failed: Mock AU unavailable"))
@@ -554,13 +586,13 @@ final class PluckTests: XCTestCase {
     @MainActor
     func testLoadsHelixNativeWhenStadiumNotInstalled() async throws {
         let backend = MockAudioBackend()
-        backend.availableSubTypes = [HelixPlugin.native.subType]
+        backend.availableSubTypes = [HostedPlugin.helixNative.subType]
         let manager = AudioEngineManager(hardware: MockAudioHardware(devices: []), backend: backend, userDefaults: makeIsolatedDefaults())
 
         manager.activate()
         try await Task.sleep(nanoseconds: 200_000_000)
 
-        XCTAssertEqual(backend.instantiatedSubTypes, [HelixPlugin.native.subType])
+        XCTAssertEqual(backend.instantiatedSubTypes, [HostedPlugin.helixNative.subType])
         XCTAssertTrue(manager.isHelixAvailable)
     }
 
@@ -574,11 +606,104 @@ final class PluckTests: XCTestCase {
 
         XCTAssertTrue(backend.instantiatedSubTypes.isEmpty)
         XCTAssertFalse(manager.isHelixAvailable)
-        XCTAssertEqual(manager.engineState, .error("No Helix plugin installed."))
+        XCTAssertEqual(manager.engineState, .error("No supported plugin installed."))
     }
 
     @MainActor
-    func testEachHelixPluginHasItsOwnPresetFile() throws {
+    func testInstalledPluginsListsOnlyInstalledOnes() async throws {
+        let backend = MockAudioBackend()
+        backend.availableSubTypes = [HostedPlugin.helixNative.subType]
+        let manager = AudioEngineManager(hardware: MockAudioHardware(devices: []), backend: backend, userDefaults: makeIsolatedDefaults())
+        XCTAssertTrue(manager.installedPlugins.isEmpty, "Nothing is scanned before activate().")
+
+        manager.activate()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(manager.installedPlugins, [.helixNative])
+    }
+
+    @MainActor
+    func testSavedPluginChoiceIsLoadedFirst() async throws {
+        let backend = MockAudioBackend()
+        backend.availableSubTypes = [HostedPlugin.helixNative.subType, HostedPlugin.helixStadiumNative.subType]
+        backend.loadableSubTypes = backend.availableSubTypes
+        let defaults = makeIsolatedDefaults()
+        defaults.set(HostedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
+        let manager = AudioEngineManager(hardware: MockAudioHardware(devices: []), backend: backend, userDefaults: defaults, stateDirectoryURL: makeTempDirectory())
+
+        manager.activate()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(backend.instantiatedSubTypes, [HostedPlugin.helixNative.subType])
+        XCTAssertEqual(manager.activePlugin, .helixNative)
+        XCTAssertEqual(manager.selectedPlugin, .helixNative)
+        XCTAssertEqual(manager.engineState, .ready)
+    }
+
+    @MainActor
+    func testSelectingPluginSwitchesAndSavesPreviousPreset() async throws {
+        let backend = MockAudioBackend()
+        backend.availableSubTypes = [HostedPlugin.helixNative.subType, HostedPlugin.helixStadiumNative.subType]
+        backend.loadableSubTypes = backend.availableSubTypes
+        let defaults = makeIsolatedDefaults()
+        let manager = AudioEngineManager(hardware: MockAudioHardware(devices: []), backend: backend, userDefaults: defaults, stateDirectoryURL: makeTempDirectory())
+
+        manager.activate()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(manager.activePlugin, .helixStadiumNative)
+        let stadiumUnit = try XCTUnwrap(manager.helixUnit)
+
+        manager.selectedPlugin = .helixNative
+        XCTAssertEqual(manager.engineState, .loadingPlugin)
+        XCTAssertEqual(manager.statusMessage, "Loading Helix Native...")
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(backend.instantiatedSubTypes, [HostedPlugin.helixStadiumNative.subType, HostedPlugin.helixNative.subType])
+        XCTAssertEqual(manager.activePlugin, .helixNative)
+        XCTAssertFalse(manager.helixUnit === stadiumUnit)
+        XCTAssertEqual(manager.statusMessage, "Helix Native loaded.")
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), HostedPlugin.helixNative.rawValue)
+        let stadiumPreset = try XCTUnwrap(manager.pluginStateURL(for: .helixStadiumNative))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stadiumPreset.path), "Switching away must save the outgoing plugin's preset.")
+    }
+
+    @MainActor
+    func testRapidPluginSwitchesSettleOnLastChoice() async throws {
+        let backend = MockAudioBackend()
+        backend.availableSubTypes = [HostedPlugin.helixNative.subType, HostedPlugin.helixStadiumNative.subType]
+        backend.loadableSubTypes = backend.availableSubTypes
+        let manager = AudioEngineManager(hardware: MockAudioHardware(devices: []), backend: backend, userDefaults: makeIsolatedDefaults(), stateDirectoryURL: makeTempDirectory())
+
+        manager.activate()
+        manager.selectedPlugin = .helixNative       // before the first load lands
+        manager.selectedPlugin = .helixStadiumNative
+        manager.selectedPlugin = .helixNative
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(manager.activePlugin, .helixNative)
+        XCTAssertEqual(manager.selectedPlugin, .helixNative)
+        XCTAssertEqual(manager.engineState, .ready)
+    }
+
+    @MainActor
+    func testFallbackDoesNotOverwriteSavedChoice() async throws {
+        let backend = MockAudioBackend()
+        backend.availableSubTypes = [HostedPlugin.helixNative.subType, HostedPlugin.helixStadiumNative.subType]
+        backend.loadableSubTypes = [HostedPlugin.helixNative.subType]
+        let defaults = makeIsolatedDefaults()
+        defaults.set(HostedPlugin.helixStadiumNative.rawValue, forKey: "pluck.selectedPlugin")
+        let manager = AudioEngineManager(hardware: MockAudioHardware(devices: []), backend: backend, userDefaults: defaults, stateDirectoryURL: makeTempDirectory())
+
+        manager.activate()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        XCTAssertEqual(manager.activePlugin, .helixNative)
+        XCTAssertEqual(manager.selectedPlugin, .helixNative, "The picker shows what actually loaded.")
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), HostedPlugin.helixStadiumNative.rawValue, "A load failure must not change the saved choice.")
+    }
+
+    @MainActor
+    func testEachHostedPluginHasItsOwnPresetFile() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let manager = AudioEngineManager(
@@ -588,8 +713,8 @@ final class PluckTests: XCTestCase {
             stateDirectoryURL: dir
         )
 
-        let nativeURL = try XCTUnwrap(manager.pluginStateURL(for: .native))
-        let stadiumURL = try XCTUnwrap(manager.pluginStateURL(for: .stadiumNative))
+        let nativeURL = try XCTUnwrap(manager.pluginStateURL(for: .helixNative))
+        let stadiumURL = try XCTUnwrap(manager.pluginStateURL(for: .helixStadiumNative))
         XCTAssertEqual(nativeURL.lastPathComponent, "preset.plist", "Helix Native must keep the pre-Stadium preset file name.")
         XCTAssertEqual(stadiumURL.lastPathComponent, "preset-stadium.plist")
         XCTAssertNotEqual(nativeURL, stadiumURL)
