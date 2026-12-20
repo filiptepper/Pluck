@@ -101,6 +101,16 @@ struct PluckApp: App {
                     PluginMenuContent(manager: manager)
                 }
             }
+            CommandGroup(before: .sidebar) {
+                SidebarToggleMenuItem()
+            }
+            // Engine shortcuts live here rather than on the sidebar's buttons so they keep
+            // working while the sidebar is collapsed.
+            CommandMenu("Engine") {
+                if let manager = appDelegate.manager {
+                    EngineMenuItems(manager: manager)
+                }
+            }
             CommandGroup(after: .help) {
                 Button("Copy Audio Diagnostics") {
                     if let report = appDelegate.manager?.buildDiagnosticsReport() {
@@ -110,5 +120,42 @@ struct PluckApp: App {
                 }
             }
         }
+    }
+}
+
+/// View menu item that shows or hides the main window's sidebar (⌃⌘S).
+struct SidebarToggleMenuItem: View {
+    @AppStorage(ContentView.sidebarCollapsedKey) private var isSidebarCollapsed = false
+
+    var body: some View {
+        Button(isSidebarCollapsed ? "Show Sidebar" : "Hide Sidebar") {
+            isSidebarCollapsed.toggle()
+        }
+        .keyboardShortcut("s", modifiers: [.control, .command])
+    }
+}
+
+/// Engine menu items: start/stop (⌃Space) and panic (⌘.). They are menu commands so the
+/// shortcuts work regardless of what is visible in the window.
+struct EngineMenuItems: View {
+    @ObservedObject var manager: AudioEngineManager
+
+    var body: some View {
+        Button(manager.isRunning ? "Stop Engine" : "Start Engine") {
+            if manager.isRunning {
+                manager.stopEngine()
+            } else {
+                manager.startEngine()
+            }
+        }
+        .keyboardShortcut(.space, modifiers: [.control])
+        .disabled(manager.isBusy || !manager.hasAnySupportedPlugin)
+
+        Divider()
+
+        Button("Panic (Mute All)") {
+            manager.stopEngine()
+        }
+        .keyboardShortcut(".", modifiers: [.command])
     }
 }
