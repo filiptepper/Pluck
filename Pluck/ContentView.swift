@@ -4,6 +4,13 @@ import AppKit
 struct ContentView: View {
     @ObservedObject var manager: AudioEngineManager
 
+    private var pluginSelectionBinding: Binding<SupportedPlugin> {
+        Binding(
+            get: { manager.selectedPlugin },
+            set: { manager.selectPlugin($0) }
+        )
+    }
+
     private var bufferSizeOptions: [UInt32] {
         var sizes = Set(AudioEngineManager.availableBufferSizes)
         sizes.insert(manager.selectedBufferSize)
@@ -70,7 +77,7 @@ struct ContentView: View {
                     .cornerRadius(8)
                 }
                 .buttonStyle(PlainButtonStyle())
-                .disabled(manager.isBusy)
+                .disabled(manager.isBusy || !manager.hasAnySupportedPlugin)
                 .keyboardShortcut(.space, modifiers: [.control])
                 .accessibilityLabel(manager.isRunning ? "Stop Audio Engine" : "Start Audio Engine")
                 .accessibilityHint("Press Ctrl+Space to toggle audio engine")
@@ -194,7 +201,9 @@ struct ContentView: View {
             }
             .frame(width: 250)
             .padding(20)
+            .fixedSize(horizontal: true, vertical: false)
             .background(Color(NSColor.windowBackgroundColor))
+            .layoutPriority(1)
 
             Rectangle()
                 .fill(Color(NSColor.separatorColor))
@@ -203,21 +212,25 @@ struct ContentView: View {
 
             // Main Window (Plugin Editor GUI)
             VStack(spacing: 0) {
-                if !manager.isHelixAvailable {
+                if !manager.hasAnySupportedPlugin {
                     VStack(spacing: 16) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 48))
                             .foregroundColor(.orange)
-                        Text("Helix Native Not Found")
+                        Text("No Supported Line 6 Plugin Found")
                             .font(.title.weight(.bold))
-                        Text("Pluck requires the Line 6 Helix Native Audio Unit plugin to function. Please install the plugin and restart the app.")
+                        Text("Pluck requires Line 6 Helix Native or Helix Stadium Native (Audio Unit) to function. Install either plugin and click Rescan Plugins.")
                             .font(.body)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 40)
+                        Button("Rescan Plugins") {
+                            manager.rescanPlugins()
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let unit = manager.helixUnit {
+                } else if let unit = manager.activeUnit {
                     AUViewRepresentable(audioUnit: unit)
                         .id(ObjectIdentifier(unit))
                 } else if case .error(let message) = manager.engineState {
@@ -232,6 +245,10 @@ struct ContentView: View {
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 30)
+                        Button("Retry") {
+                            manager.retryLoadingPlugin()
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -245,10 +262,28 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 600, maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(NSColor.underPageBackgroundColor))
+            .clipped()
         }
-        .frame(minWidth: 1100, idealWidth: 1280, maxWidth: .infinity, minHeight: 680, idealHeight: 760, maxHeight: .infinity)
+        .frame(minWidth: 960, idealWidth: 1580, maxWidth: .infinity, minHeight: 680, idealHeight: 760, maxHeight: .infinity)
+        .navigationTitle(manager.windowTitle)
+        .toolbar {
+            if manager.canSwitchPlugins {
+                ToolbarItem(placement: .principal) {
+                    Picker("Plugin", selection: pluginSelectionBinding) {
+                        ForEach(manager.availablePlugins) { plugin in
+                            Text(plugin.shortName).tag(plugin)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
+                    .disabled(manager.isBusy)
+                    .accessibilityLabel("Active Line 6 Plugin")
+                }
+            }
+        }
         .onAppear {
             manager.activate()
         }

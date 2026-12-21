@@ -32,6 +32,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private struct PluginMenuContent: View {
+    @ObservedObject var manager: AudioEngineManager
+
+    var body: some View {
+        Button {
+            manager.selectPlugin(.helixNative)
+        } label: {
+            Text(manager.selectedPlugin == .helixNative && manager.hasAnySupportedPlugin ? "✓ Helix Native" : "Helix Native")
+        }
+        .keyboardShortcut("1", modifiers: [.command])
+        .disabled(!manager.availablePlugins.contains(.helixNative) || manager.isBusy)
+
+        Button {
+            manager.selectPlugin(.helixStadiumNative)
+        } label: {
+            Text(manager.selectedPlugin == .helixStadiumNative && manager.hasAnySupportedPlugin ? "✓ Helix Stadium Native" : "Helix Stadium Native")
+        }
+        .keyboardShortcut("2", modifiers: [.command])
+        .disabled(!manager.availablePlugins.contains(.helixStadiumNative) || manager.isBusy)
+
+        Divider()
+
+        Button("Rescan Plugins") {
+            manager.rescanPlugins()
+        }
+        .disabled(manager.isBusy)
+    }
+}
+
 @main
 struct PluckApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -48,6 +77,11 @@ struct PluckApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            if let manager = appDelegate.manager {
+                CommandMenu("Plugin") {
+                    PluginMenuContent(manager: manager)
+                }
+            }
             CommandGroup(after: .help) {
                 Button("Copy Audio Diagnostics") {
                     if let report = appDelegate.manager?.buildDiagnosticsReport() {

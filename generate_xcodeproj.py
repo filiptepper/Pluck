@@ -23,6 +23,7 @@ pbxproj_content = """// !$*UTF8*$!
 		00000019 /* AudioRingBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000001a /* AudioRingBuffer.swift */; };
 		0000001b /* AudioInputCapturer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000001c /* AudioInputCapturer.swift */; };
 		0000001d /* LevelMeterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000001e /* LevelMeterView.swift */; };
+		00000021 /* SupportedPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000022 /* SupportedPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -49,6 +50,7 @@ pbxproj_content = """// !$*UTF8*$!
 		0000001c /* AudioInputCapturer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioInputCapturer.swift; sourceTree = "<group>"; };
 		0000001e /* LevelMeterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LevelMeterView.swift; sourceTree = "<group>"; };
 		0000001f /* PluckAtomics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PluckAtomics.h; sourceTree = "<group>"; };
+		00000022 /* SupportedPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportedPlugin.swift; sourceTree = "<group>"; };
 		00000050 /* Pluck.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pluck.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		00000060 /* PluckTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PluckTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -88,6 +90,7 @@ pbxproj_content = """// !$*UTF8*$!
 				00000007 /* ContentView.swift */,
 				00000011 /* CoreAudioHelper.swift */,
 				00000013 /* AudioEngineManager.swift */,
+				00000022 /* SupportedPlugin.swift */,
 				0000001a /* AudioRingBuffer.swift */,
 				0000001c /* AudioInputCapturer.swift */,
 				0000001e /* LevelMeterView.swift */,
@@ -199,6 +202,7 @@ pbxproj_content = """// !$*UTF8*$!
 				00000003 /* ContentView.swift in Sources */,
 				00000010 /* CoreAudioHelper.swift in Sources */,
 				00000012 /* AudioEngineManager.swift in Sources */,
+				00000021 /* SupportedPlugin.swift in Sources */,
 				00000019 /* AudioRingBuffer.swift in Sources */,
 				0000001b /* AudioInputCapturer.swift in Sources */,
 				0000001d /* LevelMeterView.swift in Sources */,
