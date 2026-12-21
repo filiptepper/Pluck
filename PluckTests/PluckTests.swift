@@ -655,6 +655,13 @@ final class PluckTests: XCTestCase {
         )
     }
 
+    func testMinimumEditorSizesPerPlugin() {
+        XCTAssertEqual(SupportedPlugin.helixNative.minimumEditorSize, CGSize(width: 954, height: 425))
+        XCTAssertEqual(SupportedPlugin.helixStadiumNative.minimumEditorSize, CGSize(width: 853, height: 600))
+        // With no plugin installed, the placeholder gets the smallest minimum in each direction.
+        XCTAssertEqual(SupportedPlugin.fallbackMinimumEditorSize, CGSize(width: 853, height: 425))
+    }
+
     @MainActor
     func testWindowTitleAndSwitcherVisibilityByInstalledPlugins() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)

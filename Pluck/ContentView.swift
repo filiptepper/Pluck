@@ -10,16 +10,6 @@ struct ContentView: View {
     /// Width of the sidebar, including its padding.
     private static let sidebarWidth: CGFloat = 290
 
-    /// Minimum width of the plugin editor area; the window's minimum width is this plus the
-    /// sidebar and its separator while the sidebar is shown.
-    private static let editorMinWidth: CGFloat = 669
-
-    /// Minimum height of the plugin editor area, and so of the window's content. Helix sets
-    /// no minimum of its own; this matches the smallest editor height Logic Pro allows for
-    /// it (a 672 pt plugin window, less Logic's title bar and footer), where it still lays
-    /// out cleanly. The sidebar scrolls when it doesn't fit.
-    private static let editorMinHeight: CGFloat = 600
-
     @ObservedObject var manager: AudioEngineManager
 
     /// Whether the sidebar is hidden, giving the plugin editor the window's full width.
@@ -54,7 +44,7 @@ struct ContentView: View {
 
             editor
         }
-        .frame(minWidth: minWindowWidth, idealWidth: 1580, maxWidth: .infinity, minHeight: Self.editorMinHeight, idealHeight: 760, maxHeight: .infinity)
+        .frame(minWidth: minWindowWidth, idealWidth: 1580, maxWidth: .infinity, minHeight: editorMinSize.height, idealHeight: 760, maxHeight: .infinity)
         .animation(.easeInOut(duration: 0.2), value: isSidebarCollapsed)
         .navigationTitle(manager.windowTitle)
         .toolbar {
@@ -79,9 +69,15 @@ struct ContentView: View {
         }
     }
 
+    /// Smallest size of the plugin editor area for the current plugin. The window's minimum
+    /// height is this height; the sidebar scrolls when it doesn't fit.
+    private var editorMinSize: CGSize {
+        manager.hasAnySupportedPlugin ? manager.selectedPlugin.minimumEditorSize : SupportedPlugin.fallbackMinimumEditorSize
+    }
+
     /// The window's minimum width: room for the plugin editor, plus the sidebar when it is shown.
     private var minWindowWidth: CGFloat {
-        isSidebarCollapsed ? Self.editorMinWidth : Self.editorMinWidth + Self.sidebarWidth + 1
+        isSidebarCollapsed ? editorMinSize.width : editorMinSize.width + Self.sidebarWidth + 1
     }
 
     /// Left-hand controls: scrolls when it doesn't fit; PANIC stays pinned below it.
@@ -304,7 +300,12 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let unit = manager.activeUnit {
-                AUViewRepresentable(audioUnit: unit)
+                // Auto-fit sizes the window for the editor plus whatever sidebar is showing.
+                AUViewRepresentable(
+                    audioUnit: unit,
+                    minimumEditorSize: editorMinSize,
+                    sidebarWidth: isSidebarCollapsed ? 0 : Self.sidebarWidth + 1
+                )
                     .id(ObjectIdentifier(unit))
             } else if case .error(let message) = manager.engineState {
                 VStack(spacing: 12) {
@@ -335,9 +336,12 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 600, maxWidth: .infinity, maxHeight: .infinity)
+        // No minWidth or clipping here: the window's minimum width already keeps the editor at
+        // least its plugin's minimum, and the editor host clips the plugin view itself. With
+        // both modifiers, the title-bar part of the sidebar and divider stopped animating and
+        // jumped into place after the sidebar slide.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(NSColor.underPageBackgroundColor))
-        .clipped()
     }
 }
 
