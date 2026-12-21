@@ -208,11 +208,11 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
     public final class Coordinator {
         var loadedAudioUnitID: ObjectIdentifier?
         var requestGeneration: Int = 0
-        private var boundsObserver: NSObjectProtocol?
+        private var boundsObserver: NotificationObserverToken?
 
         fileprivate func observeClipView(_ clipView: NSClipView, documentView: AUPluginDocumentView) {
             clearObservers()
-            boundsObserver = NotificationCenter.default.addObserver(
+            boundsObserver = NotificationObserverToken(NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
                 object: clipView,
                 queue: .main
@@ -220,21 +220,12 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
                 MainActor.assumeIsolated {
                     documentView?.updateFrameToFitScrollView()
                 }
-            }
+            })
             clipView.postsFrameChangedNotifications = true
         }
 
         func clearObservers() {
-            if let observer = boundsObserver {
-                NotificationCenter.default.removeObserver(observer)
-                boundsObserver = nil
-            }
-        }
-
-        deinit {
-            if let observer = boundsObserver {
-                NotificationCenter.default.removeObserver(observer)
-            }
+            boundsObserver = nil
         }
     }
 }
