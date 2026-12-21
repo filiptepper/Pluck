@@ -18,5 +18,13 @@
 	<string>12.0</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Pluck needs access to your audio interface inputs to route your guitar signal.</string>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/filiptepper/Pluck/gh-pages/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>rVkpQvnbBUWA3hVbJXVUwfMYxxVmCQHlhY3kXQja7iU=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 </dict>
 </plist>

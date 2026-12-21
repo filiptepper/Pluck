@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let manager: AudioEngineManager?
+    let updateController: UpdateController?
 
     private static var isTesting: Bool {
         NSClassFromString("XCTestCase") != nil ||
@@ -11,7 +12,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     override init() {
-        self.manager = Self.isTesting ? nil : AudioEngineManager(autoActivate: false)
+        let manager = Self.isTesting ? nil : AudioEngineManager(autoActivate: false)
+        self.manager = manager
+        self.updateController = Self.isTesting ? nil : UpdateController(audioManager: manager)
         super.init()
     }
 
@@ -61,6 +64,17 @@ private struct PluginMenuContent: View {
     }
 }
 
+private struct CheckForUpdatesButton: View {
+    @ObservedObject var updateController: UpdateController
+
+    var body: some View {
+        Button("Check for Updates…") {
+            updateController.checkForUpdates()
+        }
+        .disabled(!updateController.canCheckForUpdates)
+    }
+}
+
 @main
 struct PluckApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -76,6 +90,11 @@ struct PluckApp: App {
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .appInfo) {
+                if let updateController = appDelegate.updateController {
+                    CheckForUpdatesButton(updateController: updateController)
+                }
+            }
             CommandGroup(replacing: .newItem) {}
             CommandMenu("Plugin") {
                 if let manager = appDelegate.manager {
