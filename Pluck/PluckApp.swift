@@ -77,8 +77,8 @@ struct PluckApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            if let manager = appDelegate.manager {
-                CommandMenu("Plugin") {
+            CommandMenu("Plugin") {
+                if let manager = appDelegate.manager {
                     PluginMenuContent(manager: manager)
                 }
             }

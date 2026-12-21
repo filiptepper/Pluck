@@ -269,8 +269,8 @@ struct ContentView: View {
         .frame(minWidth: 960, idealWidth: 1580, maxWidth: .infinity, minHeight: 680, idealHeight: 760, maxHeight: .infinity)
         .navigationTitle(manager.windowTitle)
         .toolbar {
-            if manager.canSwitchPlugins {
-                ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .principal) {
+                if manager.canSwitchPlugins {
                     Picker("Plugin", selection: pluginSelectionBinding) {
                         ForEach(manager.availablePlugins) { plugin in
                             Text(plugin.shortName).tag(plugin)
