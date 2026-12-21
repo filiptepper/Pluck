@@ -14,6 +14,12 @@ struct ContentView: View {
     /// sidebar and its separator while the sidebar is shown.
     private static let editorMinWidth: CGFloat = 669
 
+    /// Minimum height of the plugin editor area, and so of the window's content. Helix sets
+    /// no minimum of its own; this matches the smallest editor height Logic Pro allows for
+    /// it (a 672 pt plugin window, less Logic's title bar and footer), where it still lays
+    /// out cleanly. The sidebar scrolls when it doesn't fit.
+    private static let editorMinHeight: CGFloat = 600
+
     @ObservedObject var manager: AudioEngineManager
 
     /// Whether the sidebar is hidden, giving the plugin editor the window's full width.
@@ -48,7 +54,7 @@ struct ContentView: View {
 
             editor
         }
-        .frame(minWidth: minWindowWidth, idealWidth: 1580, maxWidth: .infinity, minHeight: 680, idealHeight: 760, maxHeight: .infinity)
+        .frame(minWidth: minWindowWidth, idealWidth: 1580, maxWidth: .infinity, minHeight: Self.editorMinHeight, idealHeight: 760, maxHeight: .infinity)
         .animation(.easeInOut(duration: 0.2), value: isSidebarCollapsed)
         .navigationTitle(manager.windowTitle)
         .toolbar {
