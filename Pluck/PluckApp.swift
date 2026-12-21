@@ -66,7 +66,7 @@ private struct PluginMenuContent: View {
         } label: {
             Text(manager.selectedPlugin == .helixNative && manager.hasAnySupportedPlugin ? "✓ Helix Native" : "Helix Native")
         }
-        .keyboardShortcut("1", modifiers: [.command])
+        .keyboardShortcut(KeyEquivalent(SupportedPlugin.helixNative.menuShortcutKey), modifiers: [.command])
         .disabled(!manager.availablePlugins.contains(.helixNative) || manager.isBusy)
 
         Button {
@@ -74,7 +74,7 @@ private struct PluginMenuContent: View {
         } label: {
             Text(manager.selectedPlugin == .helixStadiumNative && manager.hasAnySupportedPlugin ? "✓ Helix Stadium Native" : "Helix Stadium Native")
         }
-        .keyboardShortcut("2", modifiers: [.command])
+        .keyboardShortcut(KeyEquivalent(SupportedPlugin.helixStadiumNative.menuShortcutKey), modifiers: [.command])
         .disabled(!manager.availablePlugins.contains(.helixStadiumNative) || manager.isBusy)
 
         Divider()

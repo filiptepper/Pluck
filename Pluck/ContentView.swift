@@ -16,13 +16,6 @@ struct ContentView: View {
     /// Persisted so it survives relaunch.
     @AppStorage(ContentView.sidebarCollapsedKey) private var isSidebarCollapsed = false
 
-    private var pluginSelectionBinding: Binding<SupportedPlugin> {
-        Binding(
-            get: { manager.selectedPlugin },
-            set: { manager.selectPlugin($0) }
-        )
-    }
-
     private var bufferSizeOptions: [UInt32] {
         var sizes = Set(AudioEngineManager.availableBufferSizes)
         sizes.insert(manager.selectedBufferSize)
@@ -47,22 +40,6 @@ struct ContentView: View {
         .frame(minWidth: minWindowWidth, idealWidth: 1580, maxWidth: .infinity, minHeight: editorMinSize.height, idealHeight: 760, maxHeight: .infinity)
         .animation(.easeInOut(duration: 0.2), value: isSidebarCollapsed)
         .navigationTitle(manager.windowTitle)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                if manager.canSwitchPlugins {
-                    Picker("Plugin", selection: pluginSelectionBinding) {
-                        ForEach(manager.availablePlugins) { plugin in
-                            Text(plugin.shortName).tag(plugin)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
-                    .disabled(manager.isBusy)
-                    .accessibilityLabel("Active Line 6 Plugin")
-                }
-            }
-        }
         .modifier(TitleBarToolbar(isSidebarCollapsed: $isSidebarCollapsed, manager: manager))
         .onAppear {
             manager.activate()
@@ -345,8 +322,9 @@ struct ContentView: View {
     }
 }
 
-/// Puts the sidebar and engine toggles in the window's title bar, without the Liquid Glass
-/// capsule that macOS 26 and later draw behind toolbar items, so the buttons stay flat.
+/// Puts the sidebar and engine toggles, and the plugin switcher when both plugins are
+/// installed, in the window's title bar, without the Liquid Glass capsule that macOS 26 and
+/// later draw behind toolbar items, so the buttons stay flat.
 private struct TitleBarToolbar: ViewModifier {
     @Binding var isSidebarCollapsed: Bool
     @ObservedObject var manager: AudioEngineManager
@@ -357,10 +335,13 @@ private struct TitleBarToolbar: ViewModifier {
             content.toolbar {
                 ToolbarItemGroup(placement: .navigation) { buttons }
                     .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .principal) { pluginSwitcher }
+                    .sharedBackgroundVisibility(.hidden)
             }
         } else {
             content.toolbar {
                 ToolbarItemGroup(placement: .navigation) { buttons }
+                ToolbarItem(placement: .principal) { pluginSwitcher }
             }
         }
     }
@@ -368,5 +349,12 @@ private struct TitleBarToolbar: ViewModifier {
     @ViewBuilder private var buttons: some View {
         SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
         EngineToggleButton(manager: manager)
+    }
+
+    // Toolbar builders can't branch before macOS 13, so the condition lives inside the item.
+    @ViewBuilder private var pluginSwitcher: some View {
+        if manager.canSwitchPlugins {
+            PluginSwitcherButtons(manager: manager)
+        }
     }
 }

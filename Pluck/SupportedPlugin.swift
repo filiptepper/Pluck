@@ -50,6 +50,17 @@ public enum SupportedPlugin: String, CaseIterable, Identifiable, Sendable, Hasha
                height: allCases.map(\.minimumEditorSize.height).min() ?? 0)
     }
 
+    /// Key that, with ⌘, selects this plugin from the Plugin menu; shown in the title-bar
+    /// switcher's tooltips.
+    public var menuShortcutKey: Character {
+        switch self {
+        case .helixNative:
+            return "1"
+        case .helixStadiumNative:
+            return "2"
+        }
+    }
+
     /// Audio Unit component description matching the plugin's `Info.plist`.
     public var componentDescription: AudioComponentDescription {
         switch self {

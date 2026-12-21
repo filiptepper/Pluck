@@ -19,10 +19,6 @@ struct TitleBarIconButton: View {
 
     @Environment(\.isEnabled) private var isEnabled
     @State private var isHovering = false
-    @State private var isTooltipShown = false
-
-    /// How long the pointer must rest on the button before the tooltip appears.
-    private static let tooltipDelayNanoseconds: UInt64 = 150_000_000
 
     private var iconColor: Color {
         if let tint { return tint }
@@ -37,23 +33,66 @@ struct TitleBarIconButton: View {
                 .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering && isEnabled))
-        .onHover { isHovering = $0 }
-        .task(id: isHovering) {
-            guard isHovering else {
-                isTooltipShown = false
-                return
-            }
-            try? await Task.sleep(nanoseconds: Self.tooltipDelayNanoseconds)
-            if !Task.isCancelled {
-                isTooltipShown = true
+        .modifier(TitleBarHoverTooltip(title: title, shortcut: shortcut, isHovering: $isHovering))
+        .accessibilityLabel(title)
+    }
+}
+
+/// Flat text button for the window's title bar, in the same style as `TitleBarIconButton`.
+/// A selected button keeps a soft highlight and full-strength text, like the active item of
+/// a segmented control.
+struct TitleBarTextButton: View {
+    /// Text shown on the button.
+    let label: String
+    /// Tooltip title and accessibility label.
+    let title: String
+    /// Keys of the shortcut that does the same thing, drawn as keycaps in the tooltip.
+    let shortcut: [String]
+    var isSelected = false
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    private var textColor: Color {
+        isSelected || (isHovering && isEnabled) ? .primary : .secondary
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                .foregroundColor(textColor)
+                .opacity(isEnabled ? 1 : 0.4)
+        }
+        .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering && isEnabled,
+                                            isSelected: isSelected,
+                                            width: nil))
+        .modifier(TitleBarHoverTooltip(title: title, shortcut: shortcut, isHovering: $isHovering))
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// Title-bar buttons that switch between the installed Line 6 plugins (⌘1, ⌘2), in the flat
+/// style of the sidebar and engine buttons. The active plugin's button stays highlighted.
+struct PluginSwitcherButtons: View {
+    @ObservedObject var manager: AudioEngineManager
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(manager.availablePlugins) { plugin in
+                TitleBarTextButton(label: plugin.shortName,
+                                   title: plugin.displayName,
+                                   shortcut: ["⌘", String(plugin.menuShortcutKey)],
+                                   isSelected: manager.selectedPlugin == plugin) {
+                    manager.selectPlugin(plugin)
+                }
             }
         }
-        .background(
-            TooltipPresenter(isPresented: isTooltipShown) {
-                TooltipLabel(title: title, shortcut: shortcut)
-            }
-        )
-        .accessibilityLabel(title)
+        .disabled(manager.isBusy)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Active Line 6 Plugin")
     }
 }
 
@@ -91,19 +130,64 @@ struct EngineToggleButton: View {
     }
 }
 
-/// Borderless icon button style: no bezel, just a rounded highlight on hover and press.
+/// Borderless title-bar button style: no bezel, just a rounded highlight on hover and press,
+/// and a steady one while selected.
 private struct FlatToolbarButtonStyle: ButtonStyle {
     /// Whether to draw the hover highlight.
     var isHighlighted: Bool
+    /// Whether the button shows a selected state, like the active segment of a picker.
+    var isSelected = false
+    /// Fixed width for icon buttons; `nil` sizes the button to its label plus padding.
+    var width: CGFloat? = 30
 
     func makeBody(configuration: Configuration) -> some View {
-        let opacity: Double = configuration.isPressed ? 0.16 : (isHighlighted ? 0.08 : 0)
+        let opacity: Double
+        if configuration.isPressed {
+            opacity = 0.16
+        } else if isSelected {
+            opacity = isHighlighted ? 0.14 : 0.1
+        } else {
+            opacity = isHighlighted ? 0.08 : 0
+        }
         return configuration.label
-            .frame(width: 30, height: 24)
+            .padding(.horizontal, width == nil ? 10 : 0)
+            .frame(width: width, height: 24)
             .contentShape(Rectangle())
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color.primary.opacity(opacity))
+            )
+    }
+}
+
+/// Hover tracking plus the quick, styled tooltip shared by the title-bar buttons: the tooltip
+/// appears 150 ms after the pointer rests on the button, instead of after the system delay.
+private struct TitleBarHoverTooltip: ViewModifier {
+    let title: String
+    let shortcut: [String]
+    @Binding var isHovering: Bool
+    @State private var isTooltipShown = false
+
+    /// How long the pointer must rest on the button before the tooltip appears.
+    private static let tooltipDelayNanoseconds: UInt64 = 150_000_000
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { isHovering = $0 }
+            .task(id: isHovering) {
+                guard isHovering else {
+                    isTooltipShown = false
+                    return
+                }
+                try? await Task.sleep(nanoseconds: Self.tooltipDelayNanoseconds)
+                if !Task.isCancelled {
+                    isTooltipShown = true
+                }
+            }
+            .background(
+                TooltipPresenter(isPresented: isTooltipShown) {
+                    TooltipLabel(title: title, shortcut: shortcut)
+                }
             )
     }
 }
