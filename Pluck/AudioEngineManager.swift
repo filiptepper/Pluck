@@ -179,7 +179,11 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
     }
 
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void) {
-        AVAudioUnit.instantiate(with: desc, options: .loadOutOfProcess, completionHandler: completion)
+        // In-process, so the editor resizes in step with Pluck's own layout (an out-of-process
+        // editor is a remote view that can't keep up with the sidebar slide). Helix Native and
+        // Helix Stadium Native share Objective-C class names, so only one of them is ever loaded
+        // per process: switching to the other relaunches Pluck (see `relaunchHandler`).
+        AVAudioUnit.instantiate(with: desc, options: [], completionHandler: completion)
     }
 
     func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer) {
@@ -728,6 +732,17 @@ public final class AudioEngineManager: ObservableObject {
     @Published public private(set) var availablePlugins: [SupportedPlugin] = []
     @Published public private(set) var selectedPlugin: SupportedPlugin = .helixNative
     @Published public private(set) var loadedPlugin: SupportedPlugin? = nil
+
+    /// The plugin whose code this process has loaded. Plugins load in-process and Helix Native
+    /// and Helix Stadium Native define the same Objective-C classes, which can't be unloaded,
+    /// so a process must never load the other one.
+    public private(set) var pluginLoadedInProcess: SupportedPlugin? = nil
+
+    /// Called instead of switching in place when the requested plugin differs from the one this
+    /// process has loaded. The new selection and the current plugin's state are saved first;
+    /// the handler relaunches Pluck, which then loads the new plugin. When nil, switching
+    /// happens in place.
+    public var relaunchHandler: (@MainActor () -> Void)? = nil
     @Published public private(set) var availableDevices: [AudioDevice] = []
     @Published public private(set) var micPermissionDenied: Bool = false
     @Published public private(set) var estimatedRoundTripLatencyMs: Double? = nil
@@ -1018,6 +1033,14 @@ public final class AudioEngineManager: ObservableObject {
         // Persist the currently loaded unit's state BEFORE mutating selection or tearing down.
         savePluginState()
 
+        if let loaded = pluginLoadedInProcess, loaded != plugin, let relaunch = relaunchHandler {
+            selectedPlugin = plugin
+            userDefaults.set(plugin.rawValue, forKey: Keys.selectedPlugin)
+            logger.info("Relaunching to switch from \(loaded.displayName, privacy: .public) to \(plugin.displayName, privacy: .public)")
+            relaunch()
+            return
+        }
+
         stopMeterTimer()
         endActivityAssertion()
         estimatedRoundTripLatencyMs = nil
@@ -1269,6 +1292,9 @@ public final class AudioEngineManager: ObservableObject {
         stoppedFromLive: Bool
     ) {
         guard pluginLoadGeneration == generation else { return }
+        if pluginLoadedInProcess == nil {
+            pluginLoadedInProcess = plugin
+        }
         restorePluginState(to: unit, for: plugin)
         loadedPlugin = plugin
         activeUnit = unit

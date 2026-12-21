@@ -169,11 +169,22 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
         set { lock.withLock { _configureGate = newValue } }
     }
 
+    /// When true, instantiation succeeds with a stand-in Apple effect instead of failing.
+    var returnsStandInUnit: Bool {
+        get { lock.withLock { _returnsStandInUnit } }
+        set { lock.withLock { _returnsStandInUnit = newValue } }
+    }
+    private var _returnsStandInUnit = false
+
     func isComponentAvailable(_ desc: AudioComponentDescription) -> Bool {
         lock.withLock { _availableSubTypes.contains(desc.componentSubType) }
     }
 
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void) {
+        if returnsStandInUnit {
+            completion(AVAudioUnitDelay(), nil)
+            return
+        }
         completion(nil, NSError(domain: "MockAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Mock AU unavailable"]))
     }
 
@@ -748,6 +759,46 @@ final class PluckTests: XCTestCase {
         XCTAssertTrue(report.contains("Active Plugin: Helix Native"))
         XCTAssertTrue(report.contains("Installed Plugins: Helix Native, Helix Stadium Native"))
         XCTAssertTrue(report.contains("Plugin:"))
+    }
+
+    @MainActor
+    func testSwitchingToTheOtherPluginRelaunchesInsteadOfLoadingItInProcess() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: backend,
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+        var relaunches = 0
+        manager.relaunchHandler = { relaunches += 1 }
+
+        manager.activate()
+        let deadline = Date().addingTimeInterval(5)
+        while manager.pluginLoadedInProcess == nil && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(manager.pluginLoadedInProcess, .helixStadiumNative)
+        let loadedUnit = try XCTUnwrap(manager.activeUnit)
+
+        // Re-selecting the loaded plugin neither relaunches nor reloads.
+        manager.selectPlugin(.helixStadiumNative)
+        XCTAssertEqual(relaunches, 0)
+
+        // Switching to the other plugin saves the choice and relaunches, leaving this process's plugin alone.
+        manager.selectPlugin(.helixNative)
+        XCTAssertEqual(relaunches, 1)
+        XCTAssertEqual(manager.selectedPlugin, .helixNative)
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), SupportedPlugin.helixNative.rawValue)
+        XCTAssertTrue(manager.activeUnit === loadedUnit)
+        XCTAssertEqual(manager.pluginLoadedInProcess, .helixStadiumNative)
     }
 
     // MARK: - Opt-in Real Hardware Tests
