@@ -123,7 +123,7 @@ struct PluckApp: App {
     }
 }
 
-/// View menu item that shows or hides the main window's sidebar (⌃⌘S).
+/// View menu item that shows or hides the main window's sidebar (⌘B).
 struct SidebarToggleMenuItem: View {
     @AppStorage(ContentView.sidebarCollapsedKey) private var isSidebarCollapsed = false
 
@@ -131,7 +131,7 @@ struct SidebarToggleMenuItem: View {
         Button(isSidebarCollapsed ? "Show Sidebar" : "Hide Sidebar") {
             isSidebarCollapsed.toggle()
         }
-        .keyboardShortcut("s", modifiers: [.control, .command])
+        .keyboardShortcut("b", modifiers: [.command])
     }
 }
 

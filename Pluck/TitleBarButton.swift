@@ -57,7 +57,7 @@ struct TitleBarIconButton: View {
     }
 }
 
-/// Title-bar button that collapses and expands the main window's sidebar (⌃⌘S).
+/// Title-bar button that collapses and expands the main window's sidebar (⌘B).
 struct SidebarToggleButton: View {
     /// Whether the sidebar is currently collapsed; toggled by the button.
     @Binding var isCollapsed: Bool
@@ -65,7 +65,7 @@ struct SidebarToggleButton: View {
     var body: some View {
         TitleBarIconButton(systemImage: "sidebar.left",
                            title: isCollapsed ? "Show Sidebar" : "Hide Sidebar",
-                           shortcut: ["⌃", "⌘", "S"]) {
+                           shortcut: ["⌘", "B"]) {
             isCollapsed.toggle()
         }
     }
