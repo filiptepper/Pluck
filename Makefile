@@ -15,8 +15,10 @@ build: generate
 	xcodebuild -project Pluck.xcodeproj -scheme Pluck -configuration Debug -sdk macosx build CONFIGURATION_BUILD_DIR=$(PWD)/build/Debug
 	./scripts/codesign_app.sh build/Debug/Pluck.app -
 
+# Builds into its own folder: the Thread Sanitizer build would otherwise replace
+# build/Debug/Pluck.app, which then takes seconds to quit.
 test: generate
-	xcodebuild -project Pluck.xcodeproj -scheme PluckTests -configuration Debug -sdk macosx -enableThreadSanitizer YES test CONFIGURATION_BUILD_DIR=$(PWD)/build/Debug
+	xcodebuild -project Pluck.xcodeproj -scheme PluckTests -configuration Debug -sdk macosx -enableThreadSanitizer YES test CONFIGURATION_BUILD_DIR=$(PWD)/build/Test
 
 # SIL emission catches isolation diagnostics missed by -typecheck
 check-concurrency: deps
