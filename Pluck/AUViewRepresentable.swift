@@ -3,23 +3,99 @@ import AppKit
 import AVFoundation
 import CoreAudioKit
 
-/// Flipped clip-friendly document view that keeps an AU editor at least its native size
-/// while expanding to fill larger host windows.
+/// Flipped document view for the editor's scroll view, so the editor is anchored top-left.
 @MainActor
 private final class AUPluginDocumentView: NSView {
-    var nativeSize: NSSize = .zero {
-        didSet { updateFrameToFitScrollView() }
+    override var isFlipped: Bool { true }
+}
+
+/// Scroll view that keeps its document (the AU editor) filling the visible area, but never
+/// smaller than the plugin's minimum editor size: below that the editor scrolls instead of
+/// being squeezed or clipped. Sizing happens in `tile()`, in step with the window.
+@MainActor
+private final class AUPluginScrollView: NSScrollView {
+    var minimumDocumentSize: NSSize = .zero {
+        didSet { tile() }
     }
 
-    override var isFlipped: Bool { true }
+    /// The area that shows the editor: the clip view, less any content insets. When the scroll
+    /// view extends up under the window's title bar, AppKit insets its content by the title
+    /// bar's height, so the clip view is taller than what's actually visible.
+    private var visibleSize: NSSize {
+        let insets = contentInsets
+        return NSSize(width: contentView.bounds.width - insets.left - insets.right,
+                      height: contentView.bounds.height - insets.top - insets.bottom)
+    }
 
-    func updateFrameToFitScrollView() {
-        guard let clipView = superview as? NSClipView else { return }
-        let visible = clipView.bounds.size
-        let targetWidth = max(visible.width, nativeSize.width)
-        let targetHeight = max(visible.height, nativeSize.height)
-        if frame.size.width != targetWidth || frame.size.height != targetHeight {
-            setFrameSize(NSSize(width: targetWidth, height: targetHeight))
+    override func tile() {
+        super.tile()
+        guard let documentView else { return }
+        let visible = visibleSize
+        let target = NSSize(
+            width: max(visible.width, minimumDocumentSize.width),
+            height: max(visible.height, minimumDocumentSize.height)
+        )
+        if documentView.frame.size != target {
+            documentView.setFrameSize(target)
+        }
+        if visible.width < minimumDocumentSize.width - 0.5 || visible.height < minimumDocumentSize.height - 0.5 {
+            scheduleWindowGrowth()
+        }
+    }
+
+    // MARK: - Keeping the window large enough
+
+    /// How long to wait before growing the window, so layout and the sidebar slide settle first.
+    private static let windowGrowthDelay: TimeInterval = 0.3
+
+    private var pendingWindowGrowth: DispatchWorkItem?
+
+    /// The window's minimum size should keep the editor at least `minimumDocumentSize`, but
+    /// it can still end up smaller: when a relaunch restores a window that was sized for the
+    /// other plugin, it sometimes settles at 600 pt overall. The editor's scroll view then
+    /// extends up under the 40 pt title bar, AppKit insets it by the title bar's height, and
+    /// only 560 pt of Stadium's 600 pt editor shows. Grow the window by the shortfall instead
+    /// of leaving the editor cut off.
+    /// Skipped during a live resize, where the window's own minimum applies.
+    ///
+    /// Fires once, 0.3 s after the shortfall is first seen, and is not pushed back by later
+    /// layout passes: with Stadium loaded the editor lays out about every 0.1 s even when
+    /// idle, so a delay restarted on each pass would never fire. The shortfall is measured
+    /// again when it fires.
+    private func scheduleWindowGrowth() {
+        guard pendingWindowGrowth == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.growWindowToFitMinimum() }
+        }
+        pendingWindowGrowth = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.windowGrowthDelay, execute: work)
+    }
+
+    private func growWindowToFitMinimum() {
+        pendingWindowGrowth = nil
+        guard let window, !window.inLiveResize else { return }
+        let visible = visibleSize
+        // When the editor doesn't fit, SwiftUI centres it, so only part of the shortfall shows
+        // up as the title-bar inset (half of it, in practice); the rest hangs off the bottom.
+        // The area below the title bar gives the whole shortfall in one step.
+        let heightBelowTitleBar = min(visible.height, window.contentLayoutRect.height)
+        let extraWidth = max(0, ceil(minimumDocumentSize.width - visible.width))
+        let extraHeight = max(0, ceil(minimumDocumentSize.height - heightBelowTitleBar))
+        guard extraWidth > 0 || extraHeight > 0 else { return }
+
+        // Grow down and to the right, keeping the title bar where it is, within the screen.
+        var frame = window.frame
+        frame.size.width += extraWidth
+        frame.size.height += extraHeight
+        frame.origin.y -= extraHeight
+        if let screen = (window.screen ?? NSScreen.main)?.visibleFrame {
+            frame.size.width = min(frame.width, screen.width)
+            frame.size.height = min(frame.height, screen.height)
+            frame.origin.x = min(max(frame.minX, screen.minX), screen.maxX - frame.width)
+            frame.origin.y = min(max(frame.minY, screen.minY), screen.maxY - frame.height)
+        }
+        if frame != window.frame {
+            window.setFrame(frame, display: true, animate: false)
         }
     }
 }
@@ -28,10 +104,13 @@ private final class AUPluginDocumentView: NSView {
 /// letting fixed-size out-of-process AU views overflow or displace surrounding layout.
 public struct AUViewRepresentable: NSViewControllerRepresentable {
     public let audioUnit: AVAudioUnit?
+    /// Smallest size the editor is laid out at; below it the editor scrolls instead of shrinking.
+    private let minimumEditorSize: CGSize
     private let sidebarWidth: CGFloat
 
-    public init(audioUnit: AVAudioUnit?, sidebarWidth: CGFloat = 291) {
+    public init(audioUnit: AVAudioUnit?, minimumEditorSize: CGSize = .zero, sidebarWidth: CGFloat = 291) {
         self.audioUnit = audioUnit
+        self.minimumEditorSize = minimumEditorSize
         self.sidebarWidth = sidebarWidth
     }
 
@@ -67,7 +146,6 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
         coordinator.requestGeneration += 1
         let generation = coordinator.requestGeneration
         coordinator.loadedAudioUnitID = audioUnit.map(ObjectIdentifier.init)
-        coordinator.clearObservers()
 
         for child in containerVC.children {
             child.view.removeFromSuperview()
@@ -101,21 +179,17 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
                     height: preferred.height > 0 ? preferred.height : frameSize.height
                 )
 
-                let scrollView = NSScrollView(frame: containerVC.view.bounds)
+                let scrollView = AUPluginScrollView(frame: containerVC.view.bounds)
                 scrollView.translatesAutoresizingMaskIntoConstraints = false
                 scrollView.hasVerticalScroller = true
                 scrollView.hasHorizontalScroller = true
                 scrollView.autohidesScrollers = true
                 scrollView.drawsBackground = false
                 scrollView.borderType = .noBorder
-                scrollView.contentView.postsBoundsChangedNotifications = true
                 scrollView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 scrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
 
-                let documentView = AUPluginDocumentView(
-                    frame: NSRect(origin: .zero, size: nativeSize.width > 0 && nativeSize.height > 0 ? nativeSize : containerVC.view.bounds.size)
-                )
-                documentView.nativeSize = nativeSize
+                let documentView = AUPluginDocumentView(frame: containerVC.view.bounds)
 
                 containerVC.addChild(viewController)
                 let pluginView = viewController.view
@@ -139,8 +213,9 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
                     scrollView.bottomAnchor.constraint(equalTo: containerVC.view.bottomAnchor)
                 ])
 
-                coordinator.observeClipView(scrollView.contentView, documentView: documentView)
-                documentView.updateFrameToFitScrollView()
+                // The plugin's default size isn't a minimum (both Helix editors lay out at any
+                // size), so the floor is the plugin's minimum editor size instead.
+                scrollView.minimumDocumentSize = minimumEditorSize
 
                 if nativeSize.width > 0 && nativeSize.height > 0 {
                     self.fitWindowToPlugin(nativeSize: nativeSize, containerView: containerVC.view)
@@ -153,7 +228,7 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
         guard let window = containerView.window else { return }
 
         let desiredContentWidth = sidebarWidth + nativeSize.width
-        let desiredContentHeight = max(680, nativeSize.height)
+        let desiredContentHeight = max(minimumEditorSize.height, nativeSize.height)
 
         var targetContentSize = NSSize(width: desiredContentWidth, height: desiredContentHeight)
 
@@ -161,8 +236,8 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
             let frameRect = window.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize))
             let chromeWidth = frameRect.width - targetContentSize.width
             let chromeHeight = frameRect.height - targetContentSize.height
-            let maxContentWidth = max(960, visibleFrame.width - chromeWidth)
-            let maxContentHeight = max(680, visibleFrame.height - chromeHeight)
+            let maxContentWidth = max(sidebarWidth + minimumEditorSize.width, visibleFrame.width - chromeWidth)
+            let maxContentHeight = max(minimumEditorSize.height, visibleFrame.height - chromeHeight)
             targetContentSize.width = min(targetContentSize.width, maxContentWidth)
             targetContentSize.height = min(targetContentSize.height, maxContentHeight)
         }
@@ -208,24 +283,5 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
     public final class Coordinator {
         var loadedAudioUnitID: ObjectIdentifier?
         var requestGeneration: Int = 0
-        private var boundsObserver: NotificationObserverToken?
-
-        fileprivate func observeClipView(_ clipView: NSClipView, documentView: AUPluginDocumentView) {
-            clearObservers()
-            boundsObserver = NotificationObserverToken(NotificationCenter.default.addObserver(
-                forName: NSView.frameDidChangeNotification,
-                object: clipView,
-                queue: .main
-            ) { [weak documentView] _ in
-                MainActor.assumeIsolated {
-                    documentView?.updateFrameToFitScrollView()
-                }
-            })
-            clipView.postsFrameChangedNotifications = true
-        }
-
-        func clearObservers() {
-            boundsObserver = nil
-        }
     }
 }

@@ -23,6 +23,7 @@ pbxproj_content = """// !$*UTF8*$!
 		00000019 /* AudioRingBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000001a /* AudioRingBuffer.swift */; };
 		0000001b /* AudioInputCapturer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000001c /* AudioInputCapturer.swift */; };
 		0000001d /* LevelMeterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000001e /* LevelMeterView.swift */; };
+		00000028 /* TitleBarButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000029 /* TitleBarButton.swift */; };
 		00000021 /* SupportedPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000022 /* SupportedPlugin.swift */; };
 		00000023 /* UpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000024 /* UpdateController.swift */; };
 		00000025 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00000027 /* Sparkle.framework */; };
@@ -52,6 +53,7 @@ pbxproj_content = """// !$*UTF8*$!
 		0000001a /* AudioRingBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRingBuffer.swift; sourceTree = "<group>"; };
 		0000001c /* AudioInputCapturer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioInputCapturer.swift; sourceTree = "<group>"; };
 		0000001e /* LevelMeterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LevelMeterView.swift; sourceTree = "<group>"; };
+		00000029 /* TitleBarButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitleBarButton.swift; sourceTree = "<group>"; };
 		0000001f /* PluckAtomics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PluckAtomics.h; sourceTree = "<group>"; };
 		00000022 /* SupportedPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportedPlugin.swift; sourceTree = "<group>"; };
 		00000024 /* UpdateController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateController.swift; sourceTree = "<group>"; };
@@ -116,6 +118,7 @@ pbxproj_content = """// !$*UTF8*$!
 				0000001a /* AudioRingBuffer.swift */,
 				0000001c /* AudioInputCapturer.swift */,
 				0000001e /* LevelMeterView.swift */,
+				00000029 /* TitleBarButton.swift */,
 				0000001f /* PluckAtomics.h */,
 				00000015 /* AUViewRepresentable.swift */,
 				00000016 /* Assets.xcassets */,
@@ -230,6 +233,7 @@ pbxproj_content = """// !$*UTF8*$!
 				00000019 /* AudioRingBuffer.swift in Sources */,
 				0000001b /* AudioInputCapturer.swift in Sources */,
 				0000001d /* LevelMeterView.swift in Sources */,
+				00000028 /* TitleBarButton.swift in Sources */,
 				00000014 /* AUViewRepresentable.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

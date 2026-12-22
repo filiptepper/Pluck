@@ -17,8 +17,10 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **Hardware-Clamped Buffer Sizes**: Select buffer frame sizes (32, 64, 128, 256, 512 samples) automatically validated and clamped to your output device's supported hardware range, with live round-trip latency display.
 - **State & Tone Persistence**: Automatically saves and restores your selected input/output devices, input channel, buffer size, active plugin, and independent tone presets for Helix Native and Helix Stadium Native.
 - **Real-Time VU Meters**: Thread-safe atomic level meters with dBFS readout and peak monitoring.
-- **Native Plugin GUI & Toolbar Switcher**: Dynamically locates and embeds **Line 6 Helix Native** (`aumf/6HPA/LSIX`) and **Line 6 Helix Stadium Native** (`aumf/6C63/LSIX`) out-of-process with auto-fit window sizing and a unified toolbar switcher when both are installed.
+- **Native Plugin GUI & Toolbar Switcher**: Dynamically locates and embeds **Line 6 Helix Native** (`aumf/6HPA/LSIX`) and **Line 6 Helix Stadium Native** (`aumf/6C63/LSIX`) with auto-fit window sizing and a unified toolbar switcher when both are installed. The two plugins share Objective-C class names, so Pluck loads only one per launch: switching plugins quickly restarts Pluck with the other one.
 - **Instant Panic Mute**: One-click and keyboard shortcut (`Cmd+.`) panic button to mute all audio and stop the engine immediately.
+- **Collapsible Sidebar**: Hide the controls sidebar with the title-bar sidebar button or **View → Hide Sidebar** (`Cmd+B`) to give the plugin editor the full window width. Pluck remembers whether it was hidden.
+- **Title-Bar Engine Button**: Start and stop the audio engine from the title bar, even while the sidebar is hidden.
 
 ---
 
@@ -116,6 +118,9 @@ Pluck does not track bulky `.xcodeproj` bundles in Git. Instead, it generates a 
 - **Cmd + .**: Panic (Stop engine and mute all audio immediately).
 - **Cmd + 1**: Switch to Helix Native (when installed).
 - **Cmd + 2**: Switch to Helix Stadium Native (when installed).
+- **Cmd + B**: Show / Hide Sidebar.
+
+Start/Stop and Panic are also in the **Engine** menu, so their shortcuts work while the sidebar is hidden.
 
 ---
 
