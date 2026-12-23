@@ -5,9 +5,12 @@ All notable changes to Pluck are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.2] - 2026-12-23
 
 ### Added
+- **Post-Helix output gain control** (`-∞` to `+12 dB`): zero-latency `RampedGainAudioUnit` with 5 ms per-sample exponential smoothing, title-bar popover with live post-gain output VU meter and clipping warning, `0.0 dB` reset, and persistence of the last non-muted level. Shortcuts: `Opt+Cmd+Up/Down` (1 dB steps) and `Opt+Cmd+0` (reset).
+- **MIDI & Bluetooth MIDI support**: plug-and-play CoreMIDI 1.0 UMP forwarding to Helix Native and Helix Stadium Native (`All Devices` default, `Pluck` virtual MIDI port, per-device persistence with reconnect, and `Off`), built-in **Bluetooth MIDI…** pairing window, compact sidebar MIDI section with state-aware activity LED, and a **MIDI Monitor** popover with a 50-event log, Helix CC hints, and **Test MIDI** sender.
+- **Automated updates via Sparkle 2**: EdDSA-signed appcast updates with automatic daily checks and **Check for Updates…** in the menu bar; saves plugin state and stops the audio engine cleanly before relaunching.
 - **Collapsible sidebar** with a title-bar toggle and **View → Hide/Show Sidebar** (`Cmd+B`), remembered across launches.
 - **Title-bar engine button** and an **Engine** menu, so `Ctrl+Space` and `Cmd+.` work while the sidebar is hidden.
 - **Per-plugin minimum editor sizes** (Helix Native 954×425, Helix Stadium Native 853×600); the window's minimum adds the sidebar's width while it is shown. See `docs/plugin-editor-sizing.md`.
@@ -16,9 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plugin switcher** buttons use the same flat style as the title-bar sidebar and engine buttons, with quick tooltips showing `Cmd+1` and `Cmd+2`.
 - **In-process AU hosting, one plugin per launch:** the editor now resizes in step with the sidebar slide. Switching to the other plugin restarts Pluck (about 2 s) so the two plugins never share a process. See `docs/plugin-loading.md`.
 - **Editor sizing:** the editor fills the window down to the plugin's minimum, instead of keeping its default size and being clipped in smaller windows.
+- **Strict concurrency & tests:** enforced `-strict-concurrency=complete -warnings-as-errors` in CI, resolved lifecycle warnings, and made engine tests hermetic with start-path coverage.
 
 ### Fixed
+- **Deleted plugin fallback (#8):** verifies AUv2 `.component` bundles and executables exist on disk, automatically falls back to the remaining installed Line 6 plugin when a cached registration is stale or fails to load, fixes `rescanPlugins()`/`retryLoadingPlugin()` edge cases, and adds an **Open \<Other Plugin\>** recovery button on the error screen.
 - The title-bar part of the sidebar and divider no longer freezes during the sidebar slide.
+- Corrected Xcode requirement (Xcode 14+) and ring buffer atomics description in documentation.
 
 ## [1.1] - 2026-12-21
 

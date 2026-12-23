@@ -22,6 +22,7 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **Collapsible Sidebar**: Hide the controls sidebar with the title-bar sidebar button or **View → Hide Sidebar** (`Cmd+B`) to give the plugin editor the full window width. Pluck remembers whether it was hidden.
 - **Title-Bar Engine & Output Gain Controls**: Start/stop the audio engine and adjust post-plugin linear output gain (`-∞` to `+12 dB`, zero added latency, with live post-gain output metering) directly from the title bar, even while the sidebar is hidden.
 - **MIDI & Bluetooth MIDI Support**: Plug-and-play MIDI 1.0 forwarding to Helix Native and Helix Stadium Native from USB, 5-pin, Bluetooth LE pedals (built-in **Bluetooth MIDI…** pairing), and a virtual **`Pluck`** MIDI port for DAWs/backing-track apps — complete with a live **MIDI Monitor** and **Test MIDI** sender.
+- **Automatic Updates**: Built-in **Sparkle 2** updater with EdDSA-signed releases, daily checks, and **Check for Updates…** in the menu bar — saves your plugin state cleanly before relaunching.
 
 ---
 
