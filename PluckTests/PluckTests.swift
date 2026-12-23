@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import AVFoundation
 import AudioToolbox
 import CoreAudio
@@ -123,6 +124,32 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     private var _shouldThrowOnStart = false
     private var _isConfiguring = false
     private var _configureGate: DispatchSemaphore? = nil
+    private var _isInstantiatingPlugin = false
+    private var _pluginLoadGate: DispatchGroup? = nil
+    private var _appliedOutputGains: [Float] = []
+    private var _lastConfiguredOutputGain: Float? = nil
+    private var _lastPreparedOutputGain: Float? = nil
+
+    var isInstantiatingPlugin: Bool {
+        lock.withLock { _isInstantiatingPlugin }
+    }
+
+    var pluginLoadGate: DispatchGroup? {
+        get { lock.withLock { _pluginLoadGate } }
+        set { lock.withLock { _pluginLoadGate = newValue } }
+    }
+
+    var appliedOutputGains: [Float] {
+        lock.withLock { _appliedOutputGains }
+    }
+
+    var lastConfiguredOutputGain: Float? {
+        lock.withLock { _lastConfiguredOutputGain }
+    }
+
+    var lastPreparedOutputGain: Float? {
+        lock.withLock { _lastPreparedOutputGain }
+    }
 
     var activeEngineID: ObjectIdentifier? {
         get { lock.withLock { _activeEngineID } }
@@ -194,14 +221,33 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     }
 
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void) {
-        if returnsStandInUnit {
+        let gate: DispatchGroup? = lock.withLock { _pluginLoadGate }
+        let useStandIn = returnsStandInUnit
+        if let gate {
+            lock.withLock { _isInstantiatingPlugin = true }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                gate.wait()
+                self?.lock.withLock { self?._isInstantiatingPlugin = false }
+                if useStandIn {
+                    completion(AVAudioUnitDelay(), nil)
+                } else {
+                    completion(nil, NSError(domain: "MockAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Mock AU unavailable"]))
+                }
+            }
+            return
+        }
+        if useStandIn {
             completion(AVAudioUnitDelay(), nil)
             return
         }
         completion(nil, NSError(domain: "MockAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Mock AU unavailable"]))
     }
 
-    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer) {}
+    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, outputGainDB: Float) {
+        lock.withLock {
+            _lastPreparedOutputGain = outputGainDB
+        }
+    }
 
     func configureAndStart(
         audioUnit: AVAudioUnit?,
@@ -214,6 +260,7 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        outputGainDB: Float,
         shouldStart: Bool
     ) throws {
         let gate: DispatchSemaphore? = lock.withLock {
@@ -224,10 +271,17 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
         try lock.withLock {
             _isConfiguring = false
             _configureCount += 1
+            _lastConfiguredOutputGain = outputGainDB
             if _shouldThrowOnStart {
                 throw NSError(domain: "MockAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Simulated start error"])
             }
             _isRunning = shouldStart
+        }
+    }
+
+    func setOutputGainDB(_ gainDB: Float) {
+        lock.withLock {
+            _appliedOutputGains.append(gainDB)
         }
     }
 
@@ -1235,6 +1289,299 @@ final class PluckTests: XCTestCase {
         XCTAssertTrue(engine.buildDiagnosticsReport().contains("MIDI Forwarding: No Plugin MIDI Block"))
 
         engine.stopEngineSynchronouslyForTermination()
+    }
+
+    // MARK: - Output Gain Tests
+
+    func testOutputGainMappingSteppingStorageAndFormatting() {
+        // Clamping edge cases
+        XCTAssertEqual(OutputGain.clamp(.nan), 0.0)
+        XCTAssertEqual(OutputGain.clamp(.infinity), 12.0)
+        XCTAssertTrue(OutputGain.isMuted(OutputGain.clamp(-.infinity)))
+        XCTAssertTrue(OutputGain.isMuted(OutputGain.clamp(-65.0)))
+        XCTAssertEqual(OutputGain.clamp(24.0), 12.0)
+        XCTAssertEqual(OutputGain.clamp(-0.02), 0.0)
+
+        // Linear gain conversion
+        XCTAssertEqual(OutputGain.linearGain(for: -.infinity), 0.0)
+        XCTAssertEqual(OutputGain.linearGain(for: 0.0), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(OutputGain.linearGain(for: 6.0), 1.99526, accuracy: 0.001)
+        XCTAssertEqual(OutputGain.linearGain(for: 12.0), 3.98107, accuracy: 0.001)
+
+        // Slider <-> dB round-trips at anchors
+        XCTAssertTrue(OutputGain.isMuted(OutputGain.db(fromSliderPosition: 0.0)))
+        XCTAssertEqual(OutputGain.sliderPosition(for: -.infinity), 0.0, accuracy: 0.0001)
+
+        XCTAssertEqual(OutputGain.db(fromSliderPosition: 0.01), -60.0, accuracy: 0.05)
+        XCTAssertEqual(OutputGain.sliderPosition(for: -60.0), 0.01, accuracy: 0.0001)
+
+        XCTAssertEqual(OutputGain.db(fromSliderPosition: 0.40), -12.0, accuracy: 0.05)
+        XCTAssertEqual(OutputGain.sliderPosition(for: -12.0), 0.40, accuracy: 0.0001)
+
+        XCTAssertEqual(OutputGain.db(fromSliderPosition: OutputGain.unitySliderPosition), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(OutputGain.sliderPosition(for: 0.0), OutputGain.unitySliderPosition, accuracy: 0.0001)
+
+        XCTAssertEqual(OutputGain.db(fromSliderPosition: 1.0), 12.0, accuracy: 0.0001)
+        XCTAssertEqual(OutputGain.sliderPosition(for: 12.0), 1.0, accuracy: 0.0001)
+
+        // Unity detent snaps near 0 dB
+        XCTAssertEqual(OutputGain.db(fromSliderPosition: OutputGain.unitySliderPosition + 0.003), 0.0)
+
+        // 1 dB stepping across boundaries
+        XCTAssertEqual(OutputGain.stepUp(from: -.infinity), -60.0)
+        XCTAssertTrue(OutputGain.isMuted(OutputGain.stepDown(from: -60.0)))
+        XCTAssertTrue(OutputGain.isMuted(OutputGain.stepDown(from: -.infinity)))
+        XCTAssertEqual(OutputGain.stepUp(from: -1.0), 0.0)
+        XCTAssertEqual(OutputGain.stepUp(from: 0.0), 1.0)
+        XCTAssertEqual(OutputGain.stepUp(from: 11.5), 12.0)
+        XCTAssertEqual(OutputGain.stepUp(from: 12.0), 12.0)
+        XCTAssertEqual(OutputGain.stepDown(from: 1.0), 0.0)
+
+        // Storage never persists mute and safely decodes legacy/corrupt values to unity (0 dB)
+        XCTAssertNil(OutputGain.encodeForStorage(-.infinity))
+        XCTAssertEqual(OutputGain.decodeFromStorage(-1000.0), 0.0)
+        XCTAssertEqual(OutputGain.decodeFromStorage(-.infinity), 0.0)
+        XCTAssertEqual(OutputGain.decodeFromStorage(.nan), 0.0)
+        XCTAssertEqual(OutputGain.decodeFromStorage(OutputGain.encodeForStorage(6.5)!), 6.5, accuracy: 0.001)
+
+        // Formatting
+        XCTAssertEqual(OutputGain.formattedDB(-.infinity), "-∞ dB")
+        XCTAssertEqual(OutputGain.formattedDB(0.0), "0.0 dB")
+        XCTAssertEqual(OutputGain.formattedDB(6.0), "+6.0 dB")
+        XCTAssertEqual(OutputGain.formattedDB(-3.5), "-3.5 dB")
+
+        XCTAssertNil(OutputGain.compactBadge(-.infinity))
+        XCTAssertNil(OutputGain.compactBadge(0.0))
+        XCTAssertEqual(OutputGain.compactBadge(6.0), "+6 dB")
+        XCTAssertEqual(OutputGain.compactBadge(3.5), "+3.5 dB")
+        XCTAssertEqual(OutputGain.compactBadge(-6.0), "-6 dB")
+    }
+
+    @MainActor
+    func testOutputGainLiveUpdateIsolationPersistenceAndDiagnostics() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let inputDev = AudioDevice(deviceID: 1, name: "Guitar In", uid: "in-1", inputChannels: 2, outputChannels: 0, sampleRate: 48000, isMultiOutput: false)
+        let outputDev = AudioDevice(deviceID: 2, name: "Headphones", uid: "out-1", inputChannels: 0, outputChannels: 2, sampleRate: 48000, isMultiOutput: false)
+        let hw = MockAudioHardware(devices: [inputDev, outputDev], defaultInputID: 1, defaultOutputID: 2)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+
+        let manager = AudioEngineManager(
+            hardware: hw,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+        XCTAssertEqual(manager.outputGainModel.gainDB, 0.0)
+        XCTAssertTrue(manager.outputGainModel.canIncrease)
+        XCTAssertTrue(manager.outputGainModel.canDecrease)
+
+        manager.activate()
+        await waitUntil { manager.activeUnit != nil }
+        XCTAssertEqual(backend.lastPreparedOutputGain, 0.0)
+
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+        let initialConfigures = backend.configureCount
+        XCTAssertEqual(backend.lastConfiguredOutputGain, 0.0)
+
+        // Gain updates must NOT emit AudioEngineManager.objectWillChange (avoids redrawing ContentView/AU editor)
+        var managerInvalidations = 0
+        let cancellable = manager.objectWillChange.sink { _ in
+            managerInvalidations += 1
+        }
+        defer { cancellable.cancel() }
+
+        // Dragging with persist: false updates live DSP without touching UserDefaults or reconfiguring engine
+        manager.outputGainModel.setGainDB(4.5, persist: false)
+        await waitUntil { backend.appliedOutputGains.last == 4.5 }
+        XCTAssertNil(defaults.object(forKey: OutputGainModel.storageKey))
+        XCTAssertEqual(backend.configureCount, initialConfigures)
+        XCTAssertEqual(managerInvalidations, 0)
+
+        // Stepping and clamping persist immediately without invalidating AudioEngineManager
+        manager.outputGainModel.increase()
+        XCTAssertEqual(manager.outputGainModel.gainDB, 5.5, accuracy: 0.001)
+        manager.outputGainModel.setGainDB(30.0)
+        XCTAssertEqual(manager.outputGainModel.gainDB, 12.0, accuracy: 0.001)
+        XCTAssertFalse(manager.outputGainModel.canIncrease)
+        XCTAssertEqual(managerInvalidations, 0)
+
+        // Diagnostics includes formatted output gain
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Output Gain: +12.0 dB"))
+
+        // Save 6.5 dB, then mute (-∞): relaunch must restore last non-muted level (6.5 dB), never silent
+        manager.outputGainModel.setGainDB(6.5, persist: true)
+        manager.outputGainModel.setGainDB(-.infinity, persist: true)
+        XCTAssertFalse(manager.outputGainModel.canDecrease)
+        XCTAssertTrue(manager.outputGainModel.canIncrease)
+        await waitUntil { backend.appliedOutputGains.last == -.infinity }
+        manager.stopEngineSynchronouslyForTermination()
+
+        let backend2 = MockAudioBackend()
+        backend2.componentAvailable = true
+        backend2.returnsStandInUnit = true
+        let restored = AudioEngineManager(
+            hardware: hw,
+            backend: backend2,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+        XCTAssertEqual(restored.outputGainModel.gainDB, 6.5, accuracy: 0.001)
+
+        restored.activate()
+        await waitUntil { restored.activeUnit != nil }
+        XCTAssertEqual(backend2.lastPreparedOutputGain, 6.5)
+
+        restored.startEngine()
+        await waitUntil { restored.isRunning }
+        XCTAssertEqual(backend2.lastConfiguredOutputGain, 6.5)
+
+        restored.outputGainModel.reset()
+        XCTAssertEqual(restored.outputGainModel.gainDB, 0.0)
+        restored.stopEngineSynchronouslyForTermination()
+    }
+
+    @MainActor
+    func testOutputGainChangedDuringPluginLoadIsNotOverwritten() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let inputDev = AudioDevice(deviceID: 1, name: "Guitar In", uid: "in-1", inputChannels: 2, outputChannels: 0, sampleRate: 48000, isMultiOutput: false)
+        let outputDev = AudioDevice(deviceID: 2, name: "Headphones", uid: "out-1", inputChannels: 0, outputChannels: 2, sampleRate: 48000, isMultiOutput: false)
+        let hw = MockAudioHardware(devices: [inputDev, outputDev], defaultInputID: 1, defaultOutputID: 2)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let loadGate = DispatchGroup()
+        loadGate.enter()
+        backend.pluginLoadGate = loadGate
+        let defaults = makeIsolatedDefaults()
+
+        let manager = AudioEngineManager(
+            hardware: hw,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+
+        // Start engine while plugin has not loaded yet; plugin instantiation blocks on loadGate
+        manager.startEngine()
+        await waitUntil { backend.isInstantiatingPlugin }
+
+        // User drags gain to +8.0 dB while plugin is still loading
+        manager.outputGainModel.setGainDB(8.0)
+
+        // Release plugin load and verify the live engine starts with +8.0 dB (not stale 0.0 dB)
+        loadGate.leave()
+        await waitUntil { manager.isRunning }
+
+        XCTAssertEqual(backend.lastConfiguredOutputGain, 8.0)
+        manager.stopEngineSynchronouslyForTermination()
+    }
+
+    func testLiveAudioBackendSetOutputGainBeforeGraphExistsIsSafeNoOp() {
+        let backend = LiveAudioBackend()
+        backend.setOutputGainDB(6.0)
+        backend.setOutputGainDB(-.infinity)
+        backend.setOutputGainDB(0.0)
+        backend.stopAll()
+    }
+
+    func testRampedGainAudioUnitSmoothedGainZeroLatencyAndClickFreeMute() throws {
+        let sampleRate = 48000.0
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
+        let gainPair = try XCTUnwrap(RampedGainAudioUnit.makeNode(initialGainDB: 0.0))
+        let gainNode = gainPair.node
+        let gainUnit = gainPair.unit
+
+        XCTAssertEqual(gainUnit.latency, 0.0)
+        XCTAssertEqual(gainUnit.tailTime, 0.0)
+
+        let engine = AVAudioEngine()
+        let dcValue: Float = 0.25
+        let src = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            for ch in 0..<abl.count {
+                if let ptr = abl[ch].mData?.assumingMemoryBound(to: Float.self) {
+                    for i in 0..<Int(frameCount) {
+                        ptr[i] = dcValue
+                    }
+                }
+            }
+            return noErr
+        }
+
+        engine.attach(src)
+        engine.attach(gainNode)
+        engine.connect(src, to: gainNode, format: format)
+        engine.connect(gainNode, to: engine.mainMixerNode, format: format)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format)
+
+        let blockFrames: AVAudioFrameCount = 256
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: blockFrames)
+        try engine.start()
+        defer { engine.stop() }
+
+        let outBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: blockFrames))
+
+        func renderBlocks(_ count: Int) throws -> (left: [Float], right: [Float]) {
+            var left: [Float] = []
+            var right: [Float] = []
+            left.reserveCapacity(count * Int(blockFrames))
+            right.reserveCapacity(count * Int(blockFrames))
+            for _ in 0..<count {
+                let status = try engine.renderOffline(blockFrames, to: outBuf)
+                XCTAssertEqual(status, .success)
+                let data = try XCTUnwrap(outBuf.floatChannelData)
+                let n = Int(outBuf.frameLength)
+                left.append(contentsOf: UnsafeBufferPointer(start: data[0], count: n))
+                right.append(contentsOf: UnsafeBufferPointer(start: data[1], count: n))
+            }
+            return (left, right)
+        }
+
+        // 1. Unity steady-state
+        let unity = try renderBlocks(2)
+        XCTAssertEqual(unity.left.last!, dcValue, accuracy: 0.001)
+        XCTAssertEqual(unity.right.last!, dcValue, accuracy: 0.001)
+
+        // 2. Step to +12 dB: verify smooth per-sample ramp (no click) and accurate final level
+        gainUnit.setGainDB(12.0)
+        let boosted = try renderBlocks(12) // 3072 frames (~64 ms)
+        var maxBoostDelta: Float = 0.0
+        var prev = unity.left.last!
+        for s in boosted.left {
+            maxBoostDelta = max(maxBoostDelta, abs(s - prev))
+            prev = s
+        }
+        // Instant step would jump ~0.745 in 1 sample; smoothed 5 ms ramp stays well under 0.01/sample
+        XCTAssertLessThan(maxBoostDelta, 0.01)
+        let expectedBoosted = dcValue * OutputGain.linearGain(for: 12.0)
+        XCTAssertEqual(boosted.left.last!, expectedBoosted, accuracy: 0.005)
+        XCTAssertEqual(boosted.right.last!, expectedBoosted, accuracy: 0.005)
+
+        // 3. Step to mute (-∞): verify smooth per-sample ramp (no mute click) and exact 0.0 silence
+        gainUnit.setGainDB(-.infinity)
+        let muted = try renderBlocks(24) // 6144 frames (~128 ms)
+        var maxMuteDelta: Float = 0.0
+        prev = boosted.left.last!
+        for s in muted.left {
+            maxMuteDelta = max(maxMuteDelta, abs(s - prev))
+            prev = s
+        }
+        XCTAssertLessThan(maxMuteDelta, 0.01)
+        XCTAssertEqual(muted.left.last!, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(muted.right.last!, 0.0, accuracy: 1e-6)
     }
 
     // MARK: - Opt-in Real Hardware Tests
