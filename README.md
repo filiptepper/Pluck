@@ -21,6 +21,7 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **Instant Panic Mute**: One-click and keyboard shortcut (`Cmd+.`) panic button to mute all audio and stop the engine immediately.
 - **Collapsible Sidebar**: Hide the controls sidebar with the title-bar sidebar button or **View → Hide Sidebar** (`Cmd+B`) to give the plugin editor the full window width. Pluck remembers whether it was hidden.
 - **Title-Bar Engine Button**: Start and stop the audio engine from the title bar, even while the sidebar is hidden.
+- **MIDI & Bluetooth MIDI Support**: Plug-and-play MIDI 1.0 forwarding to Helix Native and Helix Stadium Native from USB, 5-pin, Bluetooth LE pedals (built-in **Bluetooth MIDI…** pairing), and a virtual **`Pluck`** MIDI port for DAWs/backing-track apps — complete with a live **MIDI Monitor** and **Test MIDI** sender.
 
 ---
 

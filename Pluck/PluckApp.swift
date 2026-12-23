@@ -1,6 +1,10 @@
 import SwiftUI
 import AppKit
 
+extension Notification.Name {
+    static let pluckOpenMIDIMonitor = Notification.Name("pl.tepper.pluck.openMIDIMonitor")
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let manager: AudioEngineManager?
@@ -172,6 +176,16 @@ struct EngineMenuItems: View {
         }
         .keyboardShortcut(.space, modifiers: [.control])
         .disabled(manager.isBusy || !manager.hasAnySupportedPlugin)
+
+        Divider()
+
+        Button("MIDI Monitor…") {
+            NotificationCenter.default.post(name: .pluckOpenMIDIMonitor, object: nil)
+        }
+
+        Button("Bluetooth MIDI…") {
+            manager.midiManager.showBluetoothMIDIWindow()
+        }
 
         Divider()
 

@@ -15,6 +15,7 @@ struct ContentView: View {
     /// Whether the sidebar is hidden, giving the plugin editor the window's full width.
     /// Persisted so it survives relaunch.
     @AppStorage(ContentView.sidebarCollapsedKey) private var isSidebarCollapsed = false
+    @State private var isMIDIMonitorPresented = false
 
     private var bufferSizeOptions: [UInt32] {
         var sizes = Set(AudioEngineManager.availableBufferSizes)
@@ -43,6 +44,22 @@ struct ContentView: View {
         .modifier(TitleBarToolbar(isSidebarCollapsed: $isSidebarCollapsed, manager: manager))
         .onAppear {
             manager.activate()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .pluckOpenMIDIMonitor)) { _ in
+            guard isSidebarCollapsed else {
+                isMIDIMonitorPresented = true
+                return
+            }
+            // Show the sidebar without the slide animation so the popover anchors to its
+            // final position, then present on the next run-loop pass after layout.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                isSidebarCollapsed = false
+            }
+            DispatchQueue.main.async {
+                isMIDIMonitorPresented = true
+            }
         }
     }
 
@@ -180,6 +197,17 @@ struct ContentView: View {
                             .labelsHidden()
                         }
                     }
+
+                    Divider()
+
+                    // MIDI Input & Monitor
+                    MIDIControlView(
+                        midiManager: manager.midiManager,
+                        isEngineRunning: manager.isRunning,
+                        canStartEngine: !manager.isBusy && manager.hasAnySupportedPlugin,
+                        onStartEngine: { manager.startEngine() },
+                        isMonitorPresented: $isMIDIMonitorPresented
+                    )
 
                     Divider()
 
