@@ -5,5 +5,14 @@
     <link>https://github.com/filiptepper/Pluck</link>
     <description>Most recent updates for Pluck.</description>
     <language>en</language>
+    <item>
+      <title>Pluck 1.2</title>
+      <pubDate>Wed, 23 Dec 2026 20:20:28 +0000</pubDate>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/filiptepper/Pluck/releases/tag/v1.2</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/filiptepper/Pluck/releases/download/v1.2/Pluck-v1.2.zip" sparkle:edSignature="P4xF7rc4c9hFnkdE0t/vVii69dM8BejqBsRoNwOn7TS+zOzBmiVA0nvHSD8aPKbjkXPDjXMS6o6nEXAx1FzRBg==" length="4504780" type="application/octet-stream" />
+    </item>
   </channel>
 </rss>
