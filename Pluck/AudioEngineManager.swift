@@ -162,6 +162,13 @@ protocol AudioBackendControlling: AnyObject, Sendable {
         shouldStart: Bool
     ) throws
     func stopAll()
+    func midiScheduleBlock(for audioUnit: AVAudioUnit?) -> AUScheduleMIDIEventBlock?
+}
+
+extension AudioBackendControlling {
+    func midiScheduleBlock(for audioUnit: AVAudioUnit?) -> AUScheduleMIDIEventBlock? {
+        audioUnit?.auAudioUnit.scheduleMIDIEventBlock
+    }
 }
 
 /// Production audio backend driving `AVAudioEngine` and `AudioInputCapturer`.
@@ -400,6 +407,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
     private let hardware: AudioHardwareProviding
     private let backend: AudioBackendControlling
     private let ringBuffer: AudioRingBuffer
+    private let midiManager: MIDIManager
     private let logger = Logger(subsystem: "pl.tepper.Pluck", category: "AudioEngine")
 
     private var configVersion: Int = 0
@@ -414,12 +422,14 @@ private final class AudioQueueWorker: @unchecked Sendable {
         owner: AudioEngineManager,
         hardware: AudioHardwareProviding,
         backend: AudioBackendControlling,
-        ringBuffer: AudioRingBuffer
+        ringBuffer: AudioRingBuffer,
+        midiManager: MIDIManager
     ) {
         self.owner = owner
         self.hardware = hardware
         self.backend = backend
         self.ringBuffer = ringBuffer
+        self.midiManager = midiManager
     }
 
     func activeEngineMatches(_ engineID: ObjectIdentifier?) -> Bool {
@@ -500,6 +510,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
     }
 
     private func teardownHardware() {
+        midiManager.detachAudioUnitSink()
         backend.stopAll()
         if let aggID = privateAggregateID {
             hardware.destroyAggregateDevice(aggID)
@@ -650,6 +661,8 @@ private final class AudioQueueWorker: @unchecked Sendable {
                 shouldStart: true
             )
 
+            midiManager.attachAudioUnitSink(backend.midiScheduleBlock(for: activeUnit))
+
             let inLatency = hardware.getDeviceLatencyFrames(deviceID: input.deviceID, isInput: true)
             let outLatency = hardware.getDeviceLatencyFrames(deviceID: targetDeviceID, isInput: false)
             let effectiveOutBuf = hardware.getBufferSize(deviceID: targetDeviceID)
@@ -726,6 +739,7 @@ final class NotificationObserverToken: @unchecked Sendable {
 @MainActor
 public final class AudioEngineManager: ObservableObject {
     public let meterModel = AudioMeterModel()
+    public let midiManager: MIDIManager
 
     @Published public private(set) var engineState: EngineState = .idle
     @Published public private(set) var activeUnit: AVAudioUnit? = nil
@@ -844,7 +858,13 @@ public final class AudioEngineManager: ObservableObject {
 
     private let ringBuffer = AudioRingBuffer(capacity: 16384)
     private lazy var worker: AudioQueueWorker = {
-        AudioQueueWorker(owner: self, hardware: hardware, backend: backendInstance, ringBuffer: ringBuffer)
+        AudioQueueWorker(
+            owner: self,
+            hardware: hardware,
+            backend: backendInstance,
+            ringBuffer: ringBuffer,
+            midiManager: midiManager
+        )
     }()
     private let backendInstance: AudioBackendControlling
     private let microphonePermission: MicrophonePermissionProviding
@@ -867,6 +887,7 @@ public final class AudioEngineManager: ObservableObject {
         self.init(
             hardware: SystemAudioHardware(),
             backend: nil,
+            midiHardware: SystemMIDIHardware(),
             userDefaults: .standard,
             fileManager: .default,
             stateDirectoryURL: nil,
@@ -878,6 +899,7 @@ public final class AudioEngineManager: ObservableObject {
         hardware: AudioHardwareProviding,
         backend: AudioBackendControlling?,
         microphonePermission: MicrophonePermissionProviding = SystemMicrophonePermission(),
+        midiHardware: MIDIHardwareProviding = NoOpMIDIHardware(),
         userDefaults: UserDefaults = .standard,
         fileManager: FileManager = .default,
         stateDirectoryURL: URL? = nil,
@@ -886,6 +908,7 @@ public final class AudioEngineManager: ObservableObject {
         self.hardware = hardware
         self.backendInstance = backend ?? LiveAudioBackend()
         self.microphonePermission = microphonePermission
+        self.midiManager = MIDIManager(hardware: midiHardware, userDefaults: userDefaults)
         self.userDefaults = userDefaults
         self.fileManager = fileManager
         self.customStateDirectoryURL = stateDirectoryURL
@@ -1112,6 +1135,7 @@ public final class AudioEngineManager: ObservableObject {
         guard !isActivated else { return }
         isActivated = true
         logger.info("Activating AudioEngineManager...")
+        midiManager.activate()
 
         let authStatus = microphonePermission.authorizationStatus()
         if authStatus == .denied || authStatus == .restricted {
@@ -1232,6 +1256,7 @@ public final class AudioEngineManager: ObservableObject {
         stopMeterTimer()
         endActivityAssertion()
         worker.stopSynchronously()
+        midiManager.stop()
     }
 
     public func toggleBypass() {
@@ -1261,6 +1286,7 @@ public final class AudioEngineManager: ObservableObject {
         - Buffer Size: \(selectedBufferSize) samples
         - Est. Round-Trip Latency: \(latencyText) (Plugin: \(pluginLatencyText))
         - Bypassed: \(isBypassed)
+        \(midiManager.buildDiagnosticsSection())
         """
     }
 

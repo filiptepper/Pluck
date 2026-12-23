@@ -18,6 +18,8 @@
 	<string>12.0</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Pluck needs access to your audio interface inputs to route your guitar signal.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Pluck uses Bluetooth to discover and connect to wireless MIDI foot controllers and pedals.</string>
 	<key>SUFeedURL</key>
 	<string>https://raw.githubusercontent.com/filiptepper/Pluck/gh-pages/appcast.xml</string>
 	<key>SUPublicEDKey</key>
