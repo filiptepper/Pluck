@@ -130,6 +130,150 @@ struct EngineToggleButton: View {
     }
 }
 
+/// Title-bar button that opens the post-Helix Output Gain popover. Observes `OutputGainModel`
+/// directly so dragging the slider does not re-render `ContentView` or the hosted plugin editor.
+struct OutputVolumeButton: View {
+    @ObservedObject var gainModel: OutputGainModel
+    let meterModel: AudioMeterModel
+    let isEngineRunning: Bool
+
+    @State private var isPopoverPresented = false
+    @State private var isHovering = false
+
+    private var iconName: String {
+        let db = gainModel.gainDB
+        if OutputGain.isMuted(db) { return "speaker.slash.fill" }
+        if db < -24.0 { return "speaker.wave.1.fill" }
+        if db <= 0.05 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
+    private var badgeText: String? {
+        OutputGain.compactBadge(gainModel.gainDB)
+    }
+
+    private var isBoosted: Bool {
+        OutputGain.isBoosted(gainModel.gainDB)
+    }
+
+    private var foregroundColor: Color {
+        if isBoosted { return .orange }
+        return (isHovering || isPopoverPresented) ? .primary : .secondary
+    }
+
+    var body: some View {
+        Button {
+            isPopoverPresented.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: iconName)
+                    .font(.system(size: 13, weight: .regular))
+                if let badge = badgeText {
+                    Text(badge)
+                        .font(.system(size: 11, weight: isBoosted ? .semibold : .medium, design: .monospaced))
+                }
+            }
+            .foregroundColor(foregroundColor)
+        }
+        .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering,
+                                            isSelected: isPopoverPresented,
+                                            width: badgeText == nil ? 30 : nil))
+        .modifier(TitleBarHoverTooltip(
+            title: "Output Gain (\(OutputGain.formattedDB(gainModel.gainDB)))",
+            shortcut: ["⌥", "⌘", "↑↓"],
+            isHovering: $isHovering,
+            isSuppressed: isPopoverPresented
+        ))
+        .accessibilityLabel("Output Gain")
+        .accessibilityValue(OutputGain.formattedDB(gainModel.gainDB))
+        .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
+            OutputVolumePopover(
+                gainModel: gainModel,
+                meterModel: meterModel,
+                isEngineRunning: isEngineRunning
+            )
+        }
+    }
+}
+
+/// Compact popover for adjusting post-Helix output gain (-∞ to +12 dB) with a live post-gain Output meter.
+private struct OutputVolumePopover: View {
+    @ObservedObject var gainModel: OutputGainModel
+    let meterModel: AudioMeterModel
+    let isEngineRunning: Bool
+
+    private var sliderBinding: Binding<Double> {
+        Binding(
+            get: { OutputGain.sliderPosition(for: gainModel.gainDB) },
+            set: { gainModel.setGainDB(OutputGain.db(fromSliderPosition: $0), persist: false) }
+        )
+    }
+
+    private var isBoosted: Bool {
+        OutputGain.isBoosted(gainModel.gainDB)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("Output Gain")
+                    .font(.headline)
+
+                Spacer()
+
+                Text(OutputGain.formattedDB(gainModel.gainDB))
+                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                    .foregroundColor(isBoosted ? .orange : .primary)
+
+                Button("0 dB") {
+                    gainModel.reset()
+                }
+                .controlSize(.small)
+                .disabled(OutputGain.isUnity(gainModel.gainDB))
+                .help("Reset output gain to unity (⌥⌘0)")
+            }
+
+            VStack(spacing: 4) {
+                Slider(value: sliderBinding, in: 0...1) { editing in
+                    if !editing {
+                        gainModel.persistCurrentGain()
+                    }
+                }
+                .accessibilityLabel("Output Gain")
+                .accessibilityValue(OutputGain.formattedDB(gainModel.gainDB))
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Text("-∞")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("0 dB")
+                            .position(x: geo.size.width * OutputGain.unitySliderPosition, y: 6)
+                        Text("+12 dB")
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                }
+                .frame(height: 12)
+            }
+
+            Divider()
+
+            OutputLevelMeterRow(
+                model: meterModel,
+                isEngineRunning: isEngineRunning,
+                isBoosted: isBoosted
+            )
+
+            Text("⌥⌘↑ / ⌥⌘↓ adjust 1 dB · ⌥⌘0 resets")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(14)
+        .frame(width: 268)
+    }
+}
+
 /// Borderless title-bar button style: no bezel, just a rounded highlight on hover and press,
 /// and a steady one while selected.
 private struct FlatToolbarButtonStyle: ButtonStyle {
@@ -166,16 +310,19 @@ private struct TitleBarHoverTooltip: ViewModifier {
     let title: String
     let shortcut: [String]
     @Binding var isHovering: Bool
+    var isSuppressed = false
     @State private var isTooltipShown = false
 
     /// How long the pointer must rest on the button before the tooltip appears.
     private static let tooltipDelayNanoseconds: UInt64 = 150_000_000
 
+    private var shouldShow: Bool { isHovering && !isSuppressed }
+
     func body(content: Content) -> some View {
         content
             .onHover { isHovering = $0 }
-            .task(id: isHovering) {
-                guard isHovering else {
+            .task(id: shouldShow) {
+                guard shouldShow else {
                     isTooltipShown = false
                     return
                 }

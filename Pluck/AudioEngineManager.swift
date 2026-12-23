@@ -147,7 +147,7 @@ protocol AudioBackendControlling: AnyObject, Sendable {
     var activeEngineID: ObjectIdentifier? { get }
     func isComponentAvailable(_ desc: AudioComponentDescription) -> Bool
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void)
-    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer)
+    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, outputGainDB: Float)
     func configureAndStart(
         audioUnit: AVAudioUnit?,
         inputDeviceID: AudioDeviceID,
@@ -159,8 +159,10 @@ protocol AudioBackendControlling: AnyObject, Sendable {
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        outputGainDB: Float,
         shouldStart: Bool
     ) throws
+    func setOutputGainDB(_ gainDB: Float)
     func stopAll()
     func midiScheduleBlock(for audioUnit: AVAudioUnit?) -> AUScheduleMIDIEventBlock?
 }
@@ -176,6 +178,8 @@ extension AudioBackendControlling {
 final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
     private var engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
+    private var gainNode: AVAudioUnitEffect?
+    private var gainUnit: RampedGainAudioUnit?
     private var inputCapturer: AudioInputCapturer?
 
     var activeEngineID: ObjectIdentifier? { ObjectIdentifier(engine) }
@@ -193,7 +197,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         AVAudioUnit.instantiate(with: desc, options: [], completionHandler: completion)
     }
 
-    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer) {
+    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, outputGainDB: Float) {
         stopAll()
         let newEngine = AVAudioEngine()
         self.engine = newEngine
@@ -223,8 +227,17 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         }
         self.sourceNode = srcNode
         newEngine.attach(srcNode)
+
         newEngine.connect(srcNode, to: audioUnit, fromBus: 0, toBus: 0, format: monoFormat)
-        newEngine.connect(audioUnit, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB) {
+            self.gainNode = gain.node
+            self.gainUnit = gain.unit
+            newEngine.attach(gain.node)
+            newEngine.connect(audioUnit, to: gain.node, fromBus: 0, toBus: 0, format: stereoFormat)
+            newEngine.connect(gain.node, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        } else {
+            newEngine.connect(audioUnit, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        }
         newEngine.connect(newEngine.mainMixerNode, to: newEngine.outputNode, format: stereoFormat)
         newEngine.prepare()
     }
@@ -240,6 +253,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        outputGainDB: Float,
         shouldStart: Bool
     ) throws {
         stopAll()
@@ -326,7 +340,15 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         newEngine.attach(srcNode)
 
         newEngine.connect(srcNode, to: au, fromBus: 0, toBus: 0, format: monoFormat)
-        newEngine.connect(au, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB) {
+            self.gainNode = gain.node
+            self.gainUnit = gain.unit
+            newEngine.attach(gain.node)
+            newEngine.connect(au, to: gain.node, fromBus: 0, toBus: 0, format: stereoFormat)
+            newEngine.connect(gain.node, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        } else {
+            newEngine.connect(au, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        }
         newEngine.connect(newEngine.mainMixerNode, to: newEngine.outputNode, format: stereoFormat)
 
         newEngine.mainMixerNode.removeTap(onBus: 0)
@@ -359,13 +381,24 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         }
     }
 
+    func setOutputGainDB(_ gainDB: Float) {
+        // Never touch `engine.mainMixerNode` when no audio graph is built; doing so on an empty
+        // AVAudioEngine would implicitly initialize a mixer and bind to the output hardware.
+        guard let gainUnit else { return }
+        gainUnit.setGainDB(gainDB)
+    }
+
     func stopAll() {
         inputCapturer?.stop()
         inputCapturer = nil
-        engine.mainMixerNode.removeTap(onBus: 0)
+        if gainNode != nil || sourceNode != nil {
+            engine.mainMixerNode.removeTap(onBus: 0)
+        }
         engine.stop()
         engine.reset()
         sourceNode = nil
+        gainNode = nil
+        gainUnit = nil
     }
 
     private static func calculateMetrics(buffer: AVAudioPCMBuffer) -> (rms: Float, peak: Float) {
@@ -416,6 +449,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
     private var privateAggregateID: AudioDeviceID? = nil
     private var activeUnit: AVAudioUnit? = nil
     private var activePlugin: SupportedPlugin? = nil
+    private var currentOutputGainDB: Float = OutputGain.unityDB
     private weak var owner: AudioEngineManager?
 
     init(
@@ -423,13 +457,15 @@ private final class AudioQueueWorker: @unchecked Sendable {
         hardware: AudioHardwareProviding,
         backend: AudioBackendControlling,
         ringBuffer: AudioRingBuffer,
-        midiManager: MIDIManager
+        midiManager: MIDIManager,
+        initialOutputGainDB: Float
     ) {
         self.owner = owner
         self.hardware = hardware
         self.backend = backend
         self.ringBuffer = ringBuffer
         self.midiManager = midiManager
+        self.currentOutputGainDB = initialOutputGainDB
     }
 
     func activeEngineMatches(_ engineID: ObjectIdentifier?) -> Bool {
@@ -443,6 +479,14 @@ private final class AudioQueueWorker: @unchecked Sendable {
             self.hardware.destroyAllOrphanedAggregateDevices()
             self.pluginLoadGeneration = loadGeneration
             self.loadPluginIfNeeded(plugin, generation: loadGeneration, stoppedFromLive: false) { _ in }
+        }
+    }
+
+    func setOutputGainDB(_ gainDB: Float) {
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.currentOutputGainDB = gainDB
+            self.backend.setOutputGainDB(gainDB)
         }
     }
 
@@ -570,7 +614,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
 
                 self.activeUnit = au
                 self.activePlugin = plugin
-                self.backend.preparePassively(audioUnit: au, ringBuffer: self.ringBuffer)
+                self.backend.preparePassively(audioUnit: au, ringBuffer: self.ringBuffer, outputGainDB: self.currentOutputGainDB)
                 let owner = self.owner
                 let unit = UncheckedSendable(value: au)
                 Task { @MainActor in
@@ -658,6 +702,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
                 subDeviceChannelCounts: subChannelCounts,
                 bufferSize: snapshot.bufferSize,
                 ringBuffer: ringBuffer,
+                outputGainDB: self.currentOutputGainDB,
                 shouldStart: true
             )
 
@@ -739,6 +784,7 @@ final class NotificationObserverToken: @unchecked Sendable {
 @MainActor
 public final class AudioEngineManager: ObservableObject {
     public let meterModel = AudioMeterModel()
+    public let outputGainModel: OutputGainModel
     public let midiManager: MIDIManager
 
     @Published public private(set) var engineState: EngineState = .idle
@@ -863,7 +909,8 @@ public final class AudioEngineManager: ObservableObject {
             hardware: hardware,
             backend: backendInstance,
             ringBuffer: ringBuffer,
-            midiManager: midiManager
+            midiManager: midiManager,
+            initialOutputGainDB: outputGainModel.gainDB
         )
     }()
     private let backendInstance: AudioBackendControlling
@@ -908,6 +955,7 @@ public final class AudioEngineManager: ObservableObject {
         self.hardware = hardware
         self.backendInstance = backend ?? LiveAudioBackend()
         self.microphonePermission = microphonePermission
+        self.outputGainModel = OutputGainModel(userDefaults: userDefaults)
         self.midiManager = MIDIManager(hardware: midiHardware, userDefaults: userDefaults)
         self.userDefaults = userDefaults
         self.fileManager = fileManager
@@ -958,6 +1006,9 @@ public final class AudioEngineManager: ObservableObject {
         }
 
         self.isInitialized = true
+        self.outputGainModel.onGainChanged = { [weak self] gainDB in
+            self?.worker.setOutputGainDB(gainDB)
+        }
 
         if autoActivate {
             activate()
@@ -1252,6 +1303,7 @@ public final class AudioEngineManager: ObservableObject {
     public func stopEngineSynchronouslyForTermination() {
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
+        outputGainModel.persistCurrentGain()
         savePluginState()
         stopMeterTimer()
         endActivityAssertion()
@@ -1285,6 +1337,7 @@ public final class AudioEngineManager: ObservableObject {
         - Output Device: \(selectedOutputDevice?.name ?? "None") [\(selectedOutputDevice?.uid ?? "-")] (\(Int(selectedOutputDevice?.sampleRate ?? 0)) Hz, multiOut=\(selectedOutputDevice?.isMultiOutput ?? false))
         - Buffer Size: \(selectedBufferSize) samples
         - Est. Round-Trip Latency: \(latencyText) (Plugin: \(pluginLatencyText))
+        - Output Gain: \(OutputGain.formattedDB(outputGainModel.gainDB))
         - Bypassed: \(isBypassed)
         \(midiManager.buildDiagnosticsSection())
         """

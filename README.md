@@ -20,7 +20,7 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **Native Plugin GUI & Toolbar Switcher**: Dynamically locates and embeds **Line 6 Helix Native** (`aumf/6HPA/LSIX`) and **Line 6 Helix Stadium Native** (`aumf/6C63/LSIX`) with auto-fit window sizing and a unified toolbar switcher when both are installed. The two plugins share Objective-C class names, so Pluck loads only one per launch: switching plugins quickly restarts Pluck with the other one.
 - **Instant Panic Mute**: One-click and keyboard shortcut (`Cmd+.`) panic button to mute all audio and stop the engine immediately.
 - **Collapsible Sidebar**: Hide the controls sidebar with the title-bar sidebar button or **View → Hide Sidebar** (`Cmd+B`) to give the plugin editor the full window width. Pluck remembers whether it was hidden.
-- **Title-Bar Engine Button**: Start and stop the audio engine from the title bar, even while the sidebar is hidden.
+- **Title-Bar Engine & Output Gain Controls**: Start/stop the audio engine and adjust post-plugin linear output gain (`-∞` to `+12 dB`, zero added latency, with live post-gain output metering) directly from the title bar, even while the sidebar is hidden.
 - **MIDI & Bluetooth MIDI Support**: Plug-and-play MIDI 1.0 forwarding to Helix Native and Helix Stadium Native from USB, 5-pin, Bluetooth LE pedals (built-in **Bluetooth MIDI…** pairing), and a virtual **`Pluck`** MIDI port for DAWs/backing-track apps — complete with a live **MIDI Monitor** and **Test MIDI** sender.
 
 ---
@@ -120,6 +120,8 @@ Pluck does not track bulky `.xcodeproj` bundles in Git. Instead, it generates a 
 - **Cmd + 1**: Switch to Helix Native (when installed).
 - **Cmd + 2**: Switch to Helix Stadium Native (when installed).
 - **Cmd + B**: Show / Hide Sidebar.
+- **Opt + Cmd + Up / Down**: Increase / Decrease Output Gain in 1 dB steps (`-∞` to `+12 dB`).
+- **Opt + Cmd + 0**: Reset Output Gain to `0.0 dB` (unity).
 
 Start/Stop and Panic are also in the **Engine** menu, so their shortcuts work while the sidebar is hidden.
 
