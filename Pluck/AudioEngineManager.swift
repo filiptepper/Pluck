@@ -186,7 +186,19 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
 
     func isComponentAvailable(_ desc: AudioComponentDescription) -> Bool {
         var mutableDesc = desc
-        return AudioComponentFindNext(nil, &mutableDesc) != nil
+        var component = AudioComponentFindNext(nil, &mutableDesc)
+        var foundRegistered = false
+        while let current = component {
+            foundRegistered = true
+            var actualDesc = AudioComponentDescription()
+            if AudioComponentGetDescription(current, &actualDesc) == noErr,
+               (actualDesc.componentFlags & AudioComponentFlags.isV3AudioUnit.rawValue) != 0 {
+                return true
+            }
+            component = AudioComponentFindNext(current, &mutableDesc)
+        }
+        guard foundRegistered else { return false }
+        return AudioComponentBundleLocator.hasInstalledBundle(matching: desc)
     }
 
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void) {
@@ -924,6 +936,8 @@ public final class AudioEngineManager: ObservableObject {
     private var isSuppressingDidSet = false
     private var latestPublishedVersion: Int = 0
     private var pluginLoadGeneration: Int = 0
+    private var failedFallbackPlugins: Set<SupportedPlugin> = []
+    private var allowFallbackOnLoadFailure = false
     private var pendingReconfigWorkItem: DispatchWorkItem?
     private var meterTimer: Timer?
     private var activityToken: NSObjectProtocol? = nil
@@ -1095,6 +1109,11 @@ public final class AudioEngineManager: ObservableObject {
     /// Switches to the requested Line 6 plugin, saving and unloading the current AU safely.
     /// If the engine is currently running, it stops first so the user can resume deliberately.
     public func selectPlugin(_ plugin: SupportedPlugin) {
+        failedFallbackPlugins = []
+        performPluginSelection(plugin, allowFallback: false)
+    }
+
+    private func performPluginSelection(_ plugin: SupportedPlugin, allowFallback: Bool) {
         guard availablePlugins.contains(plugin) else { return }
         if plugin == selectedPlugin && activeUnit != nil && !engineState.isError {
             return
@@ -1120,6 +1139,7 @@ public final class AudioEngineManager: ObservableObject {
         estimatedRoundTripLatencyMs = nil
         pluginLatencyMs = nil
 
+        allowFallbackOnLoadFailure = allowFallback
         selectedPlugin = plugin
         userDefaults.set(plugin.rawValue, forKey: Keys.selectedPlugin)
 
@@ -1147,12 +1167,14 @@ public final class AudioEngineManager: ObservableObject {
 
     /// Re-attempts loading the currently selected plugin (e.g. after a load failure).
     public func retryLoadingPlugin() {
+        failedFallbackPlugins = []
         rescanPlugins()
-        guard availablePlugins.contains(selectedPlugin) else { return }
-        selectPlugin(selectedPlugin)
+        guard availablePlugins.contains(selectedPlugin),
+              !engineState.isLoadingPlugin else { return }
+        performPluginSelection(selectedPlugin, allowFallback: true)
     }
 
-    /// Rescans installed supported plugins and loads one if none is currently active.
+    /// Rescans installed supported plugins and loads or switches if the active plugin is missing.
     public func rescanPlugins() {
         let hadNoPlugins = availablePlugins.isEmpty
         let detected = Self.detectAvailablePlugins(using: backendInstance)
@@ -1165,17 +1187,24 @@ public final class AudioEngineManager: ObservableObject {
             return
         }
 
-        if hadNoPlugins || !detected.contains(selectedPlugin),
+        let selectedMissing = !detected.contains(selectedPlugin)
+        if hadNoPlugins || selectedMissing,
            let fallback = SupportedPlugin.resolveInitialPlugin(
                available: detected,
                savedRawValue: userDefaults.string(forKey: Keys.selectedPlugin),
                hasLegacyHelixPreset: legacyHelixPresetExists()
            ) {
+            if isActivated && (selectedMissing || activeUnit == nil) {
+                failedFallbackPlugins = []
+                performPluginSelection(fallback, allowFallback: true)
+                return
+            }
             selectedPlugin = fallback
         }
 
         if isActivated && activeUnit == nil && !engineState.isLoadingPlugin {
-            selectPlugin(selectedPlugin)
+            failedFallbackPlugins = []
+            performPluginSelection(selectedPlugin, allowFallback: true)
         }
     }
 
@@ -1227,6 +1256,8 @@ public final class AudioEngineManager: ObservableObject {
             selectedPlugin = fallback
         }
 
+        failedFallbackPlugins = []
+        allowFallbackOnLoadFailure = true
         pluginLoadGeneration += 1
         let generation = pluginLoadGeneration
         let targetPlugin = selectedPlugin
@@ -1347,21 +1378,48 @@ public final class AudioEngineManager: ObservableObject {
 
     fileprivate func handlePluginUnavailableOnMain(plugin: SupportedPlugin, generation: Int, whileRunning: Bool) {
         guard pluginLoadGeneration == generation else { return }
-        availablePlugins = Self.detectAvailablePlugins(using: backendInstance)
-        if !whileRunning {
-            if availablePlugins.isEmpty {
-                engineState = .error("No supported Line 6 plugin installed.")
-            } else {
-                engineState = .error("\(plugin.displayName) is not installed.")
-            }
+        let detected = Self.detectAvailablePlugins(using: backendInstance)
+        availablePlugins = detected
+
+        guard !detected.isEmpty else {
+            activeUnit = nil
+            loadedPlugin = nil
+            engineState = .error("No supported Line 6 plugin installed.")
+            return
+        }
+
+        failedFallbackPlugins.insert(plugin)
+        if let fallback = nextFallbackPlugin(excluding: failedFallbackPlugins, from: detected) {
+            logger.warning("\(plugin.displayName, privacy: .public) is not available; falling back to \(fallback.displayName, privacy: .public).")
+            performPluginSelection(fallback, allowFallback: true)
+            return
+        }
+
+        if !whileRunning || engineState == .starting {
+            engineState = .error("\(plugin.displayName) is not installed.")
         }
     }
 
     fileprivate func handlePluginLoadFailureOnMain(plugin: SupportedPlugin, generation: Int, message: String) {
         guard pluginLoadGeneration == generation else { return }
+        let detected = Self.detectAvailablePlugins(using: backendInstance)
+        availablePlugins = detected
         activeUnit = nil
         loadedPlugin = nil
-        engineState = .error(message)
+
+        failedFallbackPlugins.insert(plugin)
+        if allowFallbackOnLoadFailure,
+           let fallback = nextFallbackPlugin(excluding: failedFallbackPlugins, from: detected) {
+            logger.warning("Failed to load \(plugin.displayName, privacy: .public); falling back to \(fallback.displayName, privacy: .public).")
+            performPluginSelection(fallback, allowFallback: true)
+            return
+        }
+
+        if detected.isEmpty {
+            engineState = .error("No supported Line 6 plugin installed.")
+        } else {
+            engineState = .error(message)
+        }
     }
 
     fileprivate func handlePluginLoadedOnMain(
@@ -1371,6 +1429,8 @@ public final class AudioEngineManager: ObservableObject {
         stoppedFromLive: Bool
     ) {
         guard pluginLoadGeneration == generation else { return }
+        failedFallbackPlugins = []
+        allowFallbackOnLoadFailure = false
         if pluginLoadedInProcess == nil {
             pluginLoadedInProcess = plugin
         }
@@ -1380,6 +1440,18 @@ public final class AudioEngineManager: ObservableObject {
         if case .loadingPlugin = engineState {
             engineState = .ready(plugin, stoppedForSwitch: stoppedFromLive)
         }
+    }
+
+    private func nextFallbackPlugin(
+        excluding excluded: Set<SupportedPlugin>,
+        from detected: [SupportedPlugin]
+    ) -> SupportedPlugin? {
+        let candidates = detected.filter { !excluded.contains($0) }
+        return SupportedPlugin.resolveInitialPlugin(
+            available: candidates,
+            savedRawValue: nil,
+            hasLegacyHelixPreset: legacyHelixPresetExists()
+        )
     }
 
     fileprivate func handleEngineStartedOnMain(version: Int, latencyMs: Double, pluginLatencyMs: Double) {

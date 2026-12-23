@@ -324,10 +324,18 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 30)
-                    Button("Retry") {
-                        manager.retryLoadingPlugin()
+                    HStack(spacing: 10) {
+                        Button("Retry") {
+                            manager.retryLoadingPlugin()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        ForEach(manager.availablePlugins.filter { $0 != manager.selectedPlugin }) { other in
+                            Button("Open \(other.displayName)") {
+                                manager.selectPlugin(other)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

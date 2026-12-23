@@ -122,3 +122,84 @@ public enum SupportedPlugin: String, CaseIterable, Identifiable, Sendable, Hasha
         return available.first
     }
 }
+
+/// Verifies that an Audio Unit v2 `.component` bundle matching a given `AudioComponentDescription`
+/// actually exists on disk with an executable binary.
+///
+/// macOS's `AudioComponentRegistrar` caches registered AUv2 components until logout or restart, so
+/// `AudioComponentFindNext` can keep reporting a deleted `.component` bundle as installed. Checking
+/// the standard `Audio/Plug-Ins/Components` directories filters out stale registrations without
+/// loading (`dlopen`) any plugin binary into the process.
+enum AudioComponentBundleLocator {
+    /// Standard macOS directories where third-party AUv2 `.component` bundles are installed.
+    static func defaultSearchDirectories(fileManager: FileManager = .default) -> [URL] {
+        fileManager
+            .urls(for: .libraryDirectory, in: [.localDomainMask, .userDomainMask])
+            .map { $0.appendingPathComponent("Audio/Plug-Ins/Components", isDirectory: true) }
+    }
+
+    /// Returns `true` if any `.component` bundle in `directories` declares an `AudioComponents`
+    /// entry matching `description` (type, subtype, manufacturer) and has its executable on disk.
+    static func hasInstalledBundle(
+        matching description: AudioComponentDescription,
+        in directories: [URL] = defaultSearchDirectories(),
+        fileManager: FileManager = .default
+    ) -> Bool {
+        for directory in directories {
+            guard let entries = try? fileManager.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else {
+                continue
+            }
+            for entry in entries where entry.pathExtension.caseInsensitiveCompare("component") == .orderedSame {
+                if bundleMatches(at: entry, description: description, fileManager: fileManager) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Decodes a 4-character Audio Unit code (e.g. `"aumf"`, `"6HPA"`, `"LSIX"`) into an `OSType`.
+    static func fourCharCode(from value: Any?) -> OSType? {
+        if let string = value as? String {
+            guard let data = string.data(using: .macOSRoman), data.count == 4 else { return nil }
+            return data.reduce(OSType(0)) { ($0 << 8) | OSType($1) }
+        }
+        if let number = value as? NSNumber {
+            return OSType(truncating: number)
+        }
+        return nil
+    }
+
+    private static func bundleMatches(
+        at bundleURL: URL,
+        description: AudioComponentDescription,
+        fileManager: FileManager
+    ) -> Bool {
+        let resolvedURL = bundleURL.resolvingSymlinksInPath()
+        let infoURL = resolvedURL.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: infoURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let components = plist["AudioComponents"] as? [[String: Any]] else {
+            return false
+        }
+
+        let declaresMatchingComponent = components.contains { entry in
+            fourCharCode(from: entry["type"]) == description.componentType &&
+            fourCharCode(from: entry["subtype"]) == description.componentSubType &&
+            fourCharCode(from: entry["manufacturer"]) == description.componentManufacturer
+        }
+        guard declaresMatchingComponent else { return false }
+
+        guard let executableName = plist["CFBundleExecutable"] as? String, !executableName.isEmpty else {
+            return false
+        }
+        let executableURL = resolvedURL
+            .appendingPathComponent("Contents/MacOS", isDirectory: true)
+            .appendingPathComponent(executableName)
+        return fileManager.fileExists(atPath: executableURL.path)
+    }
+}

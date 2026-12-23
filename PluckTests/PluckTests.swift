@@ -205,6 +205,27 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     }
     private var _returnsStandInUnit = false
 
+    /// Subtypes that fail instantiation even when `returnsStandInUnit` is true (simulates a stale
+    /// macOS AudioComponentRegistrar cache entry for a deleted `.component` bundle).
+    var failingSubTypes: Set<OSType> {
+        get { lock.withLock { _failingSubTypes } }
+        set { lock.withLock { _failingSubTypes = newValue } }
+    }
+    private var _failingSubTypes: Set<OSType> = []
+
+    /// Number of instantiation attempts per component subtype.
+    var instantiateCounts: [OSType: Int] {
+        lock.withLock { _instantiateCounts }
+    }
+    private var _instantiateCounts: [OSType: Int] = [:]
+
+    /// Optional hook invoked on `isComponentAvailable` after the initial count of calls.
+    var isComponentAvailableOverride: ((AudioComponentDescription) -> Bool)? {
+        get { lock.withLock { _isComponentAvailableOverride } }
+        set { lock.withLock { _isComponentAvailableOverride = newValue } }
+    }
+    private var _isComponentAvailableOverride: ((AudioComponentDescription) -> Bool)? = nil
+
     /// Optional MIDI schedule block returned by `midiScheduleBlock(for:)` in tests.
     var customMIDIScheduleBlock: AUScheduleMIDIEventBlock? {
         get { lock.withLock { _customMIDIScheduleBlock } }
@@ -217,30 +238,35 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     }
 
     func isComponentAvailable(_ desc: AudioComponentDescription) -> Bool {
-        lock.withLock { _availableSubTypes.contains(desc.componentSubType) }
+        let override = lock.withLock { _isComponentAvailableOverride }
+        if let override {
+            return override(desc)
+        }
+        return lock.withLock { _availableSubTypes.contains(desc.componentSubType) }
     }
 
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void) {
-        let gate: DispatchGroup? = lock.withLock { _pluginLoadGate }
-        let useStandIn = returnsStandInUnit
+        let (gate, useStandIn, shouldFail): (DispatchGroup?, Bool, Bool) = lock.withLock {
+            _instantiateCounts[desc.componentSubType, default: 0] += 1
+            return (_pluginLoadGate, _returnsStandInUnit, _failingSubTypes.contains(desc.componentSubType))
+        }
+        let finish: @Sendable () -> Void = {
+            if useStandIn && !shouldFail {
+                completion(AVAudioUnitDelay(), nil)
+            } else {
+                completion(nil, NSError(domain: "MockAudioBackend", code: -3000, userInfo: [NSLocalizedDescriptionKey: "The bundle couldn't be loaded because its executable couldn't be located."]))
+            }
+        }
         if let gate {
             lock.withLock { _isInstantiatingPlugin = true }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 gate.wait()
                 self?.lock.withLock { self?._isInstantiatingPlugin = false }
-                if useStandIn {
-                    completion(AVAudioUnitDelay(), nil)
-                } else {
-                    completion(nil, NSError(domain: "MockAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Mock AU unavailable"]))
-                }
+                finish()
             }
             return
         }
-        if useStandIn {
-            completion(AVAudioUnitDelay(), nil)
-            return
-        }
-        completion(nil, NSError(domain: "MockAudioBackend", code: -1, userInfo: [NSLocalizedDescriptionKey: "Mock AU unavailable"]))
+        finish()
     }
 
     func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, outputGainDB: Float) {
@@ -952,6 +978,241 @@ final class PluckTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), SupportedPlugin.helixNative.rawValue)
         XCTAssertTrue(manager.activeUnit === loadedUnit)
         XCTAssertEqual(manager.pluginLoadedInProcess, .helixStadiumNative)
+    }
+
+    @MainActor
+    func testActivateFallsBackToStadiumWhenHelixNativeFailsToInstantiate() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // User previously selected Helix Native, then deleted OG Native while macOS AU cache
+        // still reports it as registered (so instantiate fails for 6HPA, succeeds for 6C63).
+        let defaults = makeIsolatedDefaults()
+        defaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
+
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        backend.failingSubTypes = [SupportedPlugin.helixNative.componentDescription.componentSubType]
+
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: backend,
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+        XCTAssertEqual(manager.selectedPlugin, .helixNative)
+
+        manager.activate()
+        await waitUntil { manager.loadedPlugin == .helixStadiumNative && manager.activeUnit != nil }
+
+        XCTAssertEqual(manager.selectedPlugin, .helixStadiumNative)
+        XCTAssertEqual(manager.loadedPlugin, .helixStadiumNative)
+        XCTAssertEqual(manager.engineState, .ready(.helixStadiumNative, stoppedForSwitch: false))
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), SupportedPlugin.helixStadiumNative.rawValue)
+    }
+
+    @MainActor
+    func testActivateStopsInErrorWhenAllInstalledPluginsFailToInstantiate() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
+
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = false
+
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: backend,
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+
+        manager.activate()
+        await waitUntil { manager.engineState.isError }
+
+        XCTAssertNil(manager.activeUnit)
+        XCTAssertEqual(backend.instantiateCounts[SupportedPlugin.helixNative.componentDescription.componentSubType], 1)
+        XCTAssertEqual(backend.instantiateCounts[SupportedPlugin.helixStadiumNative.componentDescription.componentSubType], 1)
+    }
+
+    @MainActor
+    func testUnavailableSelectedPluginFallsBackToRemainingInstalledPlugin() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
+
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+
+        // Simulate Helix Native disappearing between initial detection and worker load.
+        let lock = NSLock()
+        var helixChecks = 0
+        backend.isComponentAvailableOverride = { desc in
+            if desc.componentSubType == SupportedPlugin.helixNative.componentDescription.componentSubType {
+                let count = lock.withLock { () -> Int in
+                    helixChecks += 1
+                    return helixChecks
+                }
+                // Available during init() and activate() pre-check, gone when worker loads it.
+                return count <= 2
+            }
+            return desc.componentSubType == SupportedPlugin.helixStadiumNative.componentDescription.componentSubType
+        }
+
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: backend,
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+        manager.activate()
+
+        await waitUntil { manager.loadedPlugin == .helixStadiumNative && manager.activeUnit != nil }
+
+        XCTAssertEqual(manager.availablePlugins, [.helixStadiumNative])
+        XCTAssertEqual(manager.selectedPlugin, .helixStadiumNative)
+        XCTAssertEqual(manager.loadedPlugin, .helixStadiumNative)
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), SupportedPlugin.helixStadiumNative.rawValue)
+    }
+
+    @MainActor
+    func testRescanSwitchesWhenLoadedPluginIsDeletedAndRetryDoesNotDoubleLoad() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
+
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: backend,
+            userDefaults: defaults,
+            stateDirectoryURL: tempDir
+        )
+        var relaunches = 0
+        manager.relaunchHandler = { relaunches += 1 }
+
+        manager.activate()
+        await waitUntil { manager.loadedPlugin == .helixNative }
+
+        // User deletes OG Helix Native while Pluck is open, then clicks Rescan Plugins.
+        backend.availableSubTypes = [SupportedPlugin.helixStadiumNative.componentDescription.componentSubType]
+        manager.rescanPlugins()
+
+        XCTAssertEqual(manager.availablePlugins, [.helixStadiumNative])
+        XCTAssertEqual(manager.selectedPlugin, .helixStadiumNative)
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), SupportedPlugin.helixStadiumNative.rawValue)
+        XCTAssertEqual(relaunches, 1, "Rescanning after deleting the loaded plugin should switch/relaunch to the remaining plugin.")
+
+        // Retry on a single-plugin load failure should only issue one instantiation attempt, not two.
+        let retryBackend = MockAudioBackend()
+        retryBackend.availableSubTypes = [SupportedPlugin.helixStadiumNative.componentDescription.componentSubType]
+        retryBackend.returnsStandInUnit = false
+        let retryManager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: retryBackend,
+            userDefaults: makeIsolatedDefaults(),
+            stateDirectoryURL: tempDir
+        )
+        retryManager.activate()
+        await waitUntil { retryManager.engineState.isError }
+        XCTAssertEqual(retryBackend.instantiateCounts[SupportedPlugin.helixStadiumNative.componentDescription.componentSubType], 1)
+
+        retryBackend.returnsStandInUnit = true
+        retryManager.retryLoadingPlugin()
+        await waitUntil { retryManager.loadedPlugin == .helixStadiumNative }
+        XCTAssertEqual(retryBackend.instantiateCounts[SupportedPlugin.helixStadiumNative.componentDescription.componentSubType], 2)
+    }
+
+    func testAudioComponentBundleLocatorFiltersDeletedAndIncompleteBundles() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckComponents-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func writeFakeComponent(
+            name: String,
+            type: String,
+            subtype: String,
+            manufacturer: String,
+            executableName: String,
+            createExecutable: Bool
+        ) throws -> URL {
+            let bundleURL = tempDir.appendingPathComponent("\(name).component", isDirectory: true)
+            let contentsURL = bundleURL.appendingPathComponent("Contents", isDirectory: true)
+            let macOSURL = contentsURL.appendingPathComponent("MacOS", isDirectory: true)
+            try FileManager.default.createDirectory(at: macOSURL, withIntermediateDirectories: true)
+
+            let plist: [String: Any] = [
+                "CFBundleExecutable": executableName,
+                "AudioComponents": [[
+                    "type": type,
+                    "subtype": subtype,
+                    "manufacturer": manufacturer
+                ]]
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+
+            if createExecutable {
+                try Data([0xCF, 0xFA, 0xED, 0xFE]).write(to: macOSURL.appendingPathComponent(executableName))
+            }
+            return bundleURL
+        }
+
+        // Empty directory -> neither plugin exists
+        XCTAssertFalse(AudioComponentBundleLocator.hasInstalledBundle(matching: SupportedPlugin.helixNative.componentDescription, in: [tempDir]))
+        XCTAssertFalse(AudioComponentBundleLocator.hasInstalledBundle(matching: SupportedPlugin.helixStadiumNative.componentDescription, in: [tempDir]))
+
+        // Create both bundles
+        let ogURL = try writeFakeComponent(
+            name: "Helix Native",
+            type: "aumf",
+            subtype: "6HPA",
+            manufacturer: "LSIX",
+            executableName: "Helix Native",
+            createExecutable: true
+        )
+        _ = try writeFakeComponent(
+            name: "Helix Stadium Native",
+            type: "aumf",
+            subtype: "6C63",
+            manufacturer: "LSIX",
+            executableName: "Helix Stadium Native",
+            createExecutable: true
+        )
+        XCTAssertTrue(AudioComponentBundleLocator.hasInstalledBundle(matching: SupportedPlugin.helixNative.componentDescription, in: [tempDir]))
+        XCTAssertTrue(AudioComponentBundleLocator.hasInstalledBundle(matching: SupportedPlugin.helixStadiumNative.componentDescription, in: [tempDir]))
+
+        // Delete OG Native bundle -> locator immediately returns false while Stadium remains true
+        try FileManager.default.removeItem(at: ogURL)
+        XCTAssertFalse(AudioComponentBundleLocator.hasInstalledBundle(matching: SupportedPlugin.helixNative.componentDescription, in: [tempDir]))
+        XCTAssertTrue(AudioComponentBundleLocator.hasInstalledBundle(matching: SupportedPlugin.helixStadiumNative.componentDescription, in: [tempDir]))
+
+        // Bundle without executable binary (partially deleted) -> rejected
+        _ = try writeFakeComponent(
+            name: "Helix Native",
+            type: "aumf",
+            subtype: "6HPA",
+            manufacturer: "LSIX",
+            executableName: "Helix Native",
+            createExecutable: false
+        )
+        XCTAssertFalse(AudioComponentBundleLocator.hasInstalledBundle(matching: SupportedPlugin.helixNative.componentDescription, in: [tempDir]))
     }
 
     // MARK: - MIDI Support Tests
