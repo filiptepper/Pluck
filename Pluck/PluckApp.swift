@@ -179,6 +179,10 @@ struct EngineMenuItems: View {
 
         Divider()
 
+        OutputGainMenuItems(gainModel: manager.outputGainModel)
+
+        Divider()
+
         Button("MIDI Monitor…") {
             NotificationCenter.default.post(name: .pluckOpenMIDIMonitor, object: nil)
         }
@@ -193,5 +197,30 @@ struct EngineMenuItems: View {
             manager.stopEngine()
         }
         .keyboardShortcut(".", modifiers: [.command])
+    }
+}
+
+/// Isolated Engine menu items observing `OutputGainModel` so gain drags don't invalidate `EngineMenuItems`.
+private struct OutputGainMenuItems: View {
+    @ObservedObject var gainModel: OutputGainModel
+
+    var body: some View {
+        Button("Increase Output Gain") {
+            gainModel.increase()
+        }
+        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
+        .disabled(!gainModel.canIncrease)
+
+        Button("Decrease Output Gain") {
+            gainModel.decrease()
+        }
+        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
+        .disabled(!gainModel.canDecrease)
+
+        Button("Reset Output Gain (0 dB)") {
+            gainModel.reset()
+        }
+        .keyboardShortcut("0", modifiers: [.option, .command])
+        .disabled(OutputGain.isUnity(gainModel.gainDB))
     }
 }

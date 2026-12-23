@@ -64,7 +64,7 @@ struct LevelMeterView: View {
                 .font(.caption.weight(.bold))
                 .foregroundColor(.secondary)
 
-            meterRow(
+            LevelMeterRow(
                 label: "Input",
                 db: model.inputDB,
                 clipped: model.inputClipped,
@@ -72,7 +72,7 @@ struct LevelMeterView: View {
                 onClearClip: { model.clearInputClip() }
             )
 
-            meterRow(
+            LevelMeterRow(
                 label: "Output",
                 db: model.outputDB,
                 clipped: model.outputClipped,
@@ -81,17 +81,47 @@ struct LevelMeterView: View {
             )
         }
     }
+}
 
-    private func meterRow(
-        label: String,
-        db: Float,
-        clipped: Bool,
-        tint: Color,
-        onClearClip: @escaping () -> Void
-    ) -> some View {
+/// Isolated single-row Output meter observing `AudioMeterModel` directly so 30 Hz
+/// refreshes inside popovers do not re-render parent views or controls.
+struct OutputLevelMeterRow: View {
+    @ObservedObject var model: AudioMeterModel
+    let isEngineRunning: Bool
+    var isBoosted: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LevelMeterRow(
+                label: isEngineRunning ? "Output" : "Output (Stopped)",
+                db: model.outputDB,
+                clipped: model.outputClipped,
+                tint: .blue,
+                onClearClip: { model.clearOutputClip() }
+            )
+            .opacity(isEngineRunning ? 1.0 : 0.6)
+
+            if isBoosted && model.outputClipped {
+                Label("Output clipping — lower gain", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.orange)
+            }
+        }
+    }
+}
+
+/// Shared dBFS bar + click-to-clear CLIP badge used in both the sidebar and output popover.
+struct LevelMeterRow: View {
+    let label: String
+    let db: Float
+    let clipped: Bool
+    let tint: Color
+    let onClearClip: () -> Void
+
+    var body: some View {
         let normalized = CGFloat(max(0.0, min(1.0, (db + 60.0) / 60.0)))
 
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(label)
                     .font(.caption2)

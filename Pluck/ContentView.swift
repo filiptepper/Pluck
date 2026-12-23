@@ -350,8 +350,8 @@ struct ContentView: View {
     }
 }
 
-/// Puts the sidebar and engine toggles, and the plugin switcher when both plugins are
-/// installed, in the window's title bar, without the Liquid Glass capsule that macOS 26 and
+/// Puts the sidebar, engine, and output gain controls, and the plugin switcher when both plugins
+/// are installed, in the window's title bar, without the Liquid Glass capsule that macOS 26 and
 /// later draw behind toolbar items, so the buttons stay flat.
 private struct TitleBarToolbar: ViewModifier {
     @Binding var isSidebarCollapsed: Bool
@@ -377,6 +377,11 @@ private struct TitleBarToolbar: ViewModifier {
     @ViewBuilder private var buttons: some View {
         SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
         EngineToggleButton(manager: manager)
+        OutputVolumeButton(
+            gainModel: manager.outputGainModel,
+            meterModel: manager.meterModel,
+            isEngineRunning: manager.isRunning
+        )
     }
 
     // Toolbar builders can't branch before macOS 13, so the condition lives inside the item.
