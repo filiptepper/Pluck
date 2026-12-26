@@ -432,6 +432,13 @@ final class PluckTests: XCTestCase {
         MockUserDefaults()
     }
 
+    private func makeStateDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
     @MainActor
     private func waitUntil(
         timeout: TimeInterval = 5.0,
@@ -645,7 +652,7 @@ final class PluckTests: XCTestCase {
         let backend = MockAudioBackend()
         let defaults = makeIsolatedDefaults()
 
-        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults)
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
         XCTAssertFalse(manager.isRunning)
         XCTAssertFalse(manager.isBypassed)
         XCTAssertEqual(hardware.destroyedOrphansCount, 0, "init() must be side-effect free.")
@@ -659,7 +666,7 @@ final class PluckTests: XCTestCase {
         let defaults = makeIsolatedDefaults()
         let hardware = MockAudioHardware(devices: [])
         let backend = MockAudioBackend()
-        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults)
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
 
         XCTAssertFalse(manager.isBypassed)
         manager.toggleBypass()
@@ -675,7 +682,7 @@ final class PluckTests: XCTestCase {
         let backend = MockAudioBackend()
         let defaults = makeIsolatedDefaults()
 
-        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults)
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
         manager.selectedInputChannel = 1 // Channel 2
         XCTAssertEqual(manager.selectedInputChannel, 1)
 
@@ -693,7 +700,7 @@ final class PluckTests: XCTestCase {
         backend.configureGate = configureGate
         let defaults = makeIsolatedDefaults()
 
-        let manager = AudioEngineManager(hardware: hardware, backend: backend, microphonePermission: MockMicrophonePermission(), userDefaults: defaults)
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, microphonePermission: MockMicrophonePermission(), userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
         var startCallbacks = 0
         manager.engineStartCallbackObserver = { startCallbacks += 1 }
 
@@ -719,7 +726,7 @@ final class PluckTests: XCTestCase {
         let backend = MockAudioBackend()
         let defaults = makeIsolatedDefaults()
 
-        let manager = AudioEngineManager(hardware: hardware, backend: backend, microphonePermission: MockMicrophonePermission(), userDefaults: defaults)
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, microphonePermission: MockMicrophonePermission(), userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
         manager.startEngine()
         await waitUntil { manager.isRunning }
         XCTAssertTrue(manager.isRunning)
@@ -742,7 +749,7 @@ final class PluckTests: XCTestCase {
         let backend = MockAudioBackend()
         let defaults = makeIsolatedDefaults()
 
-        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults)
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
         XCTAssertEqual(manager.selectedInputDevice?.uid, "usb-scarlett")
         XCTAssertFalse(manager.hasAcousticFeedbackRisk)
 
@@ -853,10 +860,20 @@ final class PluckTests: XCTestCase {
     }
 
     @MainActor
+    func testManagerWithoutAStateDirectoryKeepsNoPresets() {
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: MockAudioBackend(),
+            userDefaults: makeIsolatedDefaults(),
+            stateDirectoryURL: nil
+        )
+        XCTAssertNil(manager.pluginStateURL(for: .helixNative))
+        XCTAssertNil(manager.pluginStateURL(for: .helixStadiumNative))
+    }
+
+    @MainActor
     func testWindowTitleAndSwitcherVisibilityByInstalledPlugins() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let hardware = MockAudioHardware(devices: [])
 
@@ -905,9 +922,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testPluginSelectionPersistenceRescanAndDiagnostics() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let hardware = MockAudioHardware(devices: [])
         let backend = MockAudioBackend()
@@ -942,9 +957,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testSwitchingToTheOtherPluginRelaunchesInsteadOfLoadingItInProcess() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let backend = MockAudioBackend()
         backend.componentAvailable = true
@@ -1371,7 +1384,8 @@ final class PluckTests: XCTestCase {
             backend: backend,
             microphonePermission: MockMicrophonePermission(),
             midiHardware: midiHW,
-            userDefaults: defaults
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
         )
 
         var bleOpened = 0
@@ -1526,7 +1540,8 @@ final class PluckTests: XCTestCase {
             backend: backend,
             microphonePermission: MockMicrophonePermission(),
             midiHardware: midiHW,
-            userDefaults: makeIsolatedDefaults()
+            userDefaults: makeIsolatedDefaults(),
+            stateDirectoryURL: makeStateDirectory()
         )
         engine.activate()
         let loadDeadline = Date().addingTimeInterval(5)
