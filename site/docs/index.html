@@ -214,20 +214,21 @@
 
         <section id="startup-workflows" class="docs-section">
           <h2>Startup, Full Screen &amp; Workflows</h2>
-          <p>Open <strong>Pluck → Settings…</strong> (<kbd>⌘</kbd> <kbd>,</kbd>) to configure how Pluck launches. Both options are independent and off by default.</p>
+          <p>Open <strong>Pluck → Settings…</strong> (<kbd>⌘</kbd> <kbd>,</kbd>) to configure launch automation and audio reconnect behavior.</p>
 
-          <h3>Startup Options</h3>
+          <h3>Settings Options</h3>
           <ul>
-            <li><strong>Open in Full Screen</strong>: enters native macOS full screen on launch (dedicated Space, hidden menu bar and Dock) while preserving the sidebar's last saved open or collapsed state.</li>
-            <li><strong>Auto-Start Engine</strong>: starts the audio engine automatically once the plugin finishes loading. Turning this on saves your current input and output devices if none were saved yet.</li>
+            <li><strong>Open in Full Screen</strong> <em>(off by default)</em>: enters native macOS full screen on launch (dedicated Space, hidden menu bar and Dock) while preserving the sidebar's last saved open or collapsed state.</li>
+            <li><strong>Auto-Start Engine</strong> <em>(off by default)</em>: starts the audio engine automatically once the plugin finishes loading. Turning this on saves your current input and output devices if none were saved yet.</li>
+            <li><strong>Auto-Reconnect Audio</strong> <em>(on by default)</em>: keeps a dropped device shown as <code>&lt;Name&gt; (Disconnected)</code> in the IN/OUT picker without switching to fallbacks, re-selects it when it returns (matching UID first, then exact device name across USB ports, restoring input channel), and resumes audio only if the engine was running when it dropped.</li>
           </ul>
 
-          <h3>Auto-Start Behavior Rules</h3>
+          <h3>Auto-Start &amp; Auto-Reconnect Rules</h3>
           <ul>
-            <li><strong>Missing saved device</strong>: if a saved input or output device is not connected yet at launch, Pluck avoids starting on fallback devices, shows <em>“Waiting for saved audio device to connect…”</em>, and automatically selects the device, restores its saved input channel, and starts once it appears.</li>
-            <li><strong>Manual override</strong>: manually starting, stopping, or picking a device cancels the pending auto-start wait.</li>
-            <li><strong>Feedback safety</strong>: if the active routing uses the built-in microphone and built-in speakers, auto-start is skipped with a warning message.</li>
-            <li><strong>Plugin switches &amp; mid-session disconnects</strong>: auto-start stays off after a Helix Native ↔ Helix Stadium Native switch relaunch (deliberate resume), and applies to launch only—mid-session audio disconnects still require a manual restart.</li>
+            <li><strong>Missing saved device at launch</strong>: when <strong>Auto-Start Engine</strong> is on and a saved input or output device is not connected yet, Pluck avoids starting on fallback devices, shows <em>“Waiting for saved audio device to connect…”</em>, restores the saved input channel, and starts once it appears. When Auto-Start is off, Pluck falls back to macOS defaults at launch.</li>
+            <li><strong>Mid-session disconnects</strong>: when <strong>Auto-Reconnect Audio</strong> is on, Pluck waits indefinitely for all dropped IN/OUT devices to return, retries once on a transient wake-up start error, and shows <em>“Waiting for &lt;Name&gt; to reconnect…”</em>. When turned off, a disconnect stops the engine with an error and requires manual restart.</li>
+            <li><strong>Manual override</strong>: manually starting, stopping (<kbd>⌘</kbd> <kbd>.</kbd>), picking another device, or switching plugins cancels any pending auto-start or reconnect wait.</li>
+            <li><strong>Feedback safety &amp; plugin switches</strong>: auto-start and auto-reconnect are skipped with a warning if the active routing uses the built-in microphone and speakers, and auto-start stays off after a Helix Native ↔ Helix Stadium Native switch relaunch (deliberate resume).</li>
           </ul>
 
           <h3>Closed-Lid / Headless Rig Workflow</h3>
@@ -294,7 +295,7 @@
 
           <h3>Runtime Safety &amp; Updates</h3>
           <ul>
-            <li><strong>USB disconnect safety</strong>: if your active input or output device disconnects mid-session, Pluck stops the engine immediately instead of switching live audio to the built-in microphone.</li>
+            <li><strong>USB disconnect safety</strong>: if your active input or output device disconnects mid-session, Pluck stops the engine immediately instead of switching live audio to the built-in microphone. With <strong>Auto-Reconnect Audio</strong> enabled (default), it waits to re-select and resume the device when it returns; turn it off in <strong>Settings…</strong> (<kbd>⌘</kbd> <kbd>,</kbd>) to require manual restart.</li>
             <li><strong>Transient CoreAudio changes</strong>: if a sample-rate or buffer change stops the underlying engine while your selected devices remain connected, Pluck reconfigures and recovers automatically.</li>
             <li><strong>Idle sleep prevention</strong>: while the audio engine is running, Pluck holds a macOS activity assertion so idle system sleep will not interrupt playing.</li>
             <li><strong>Automatic updates</strong>: Pluck uses Sparkle 2 with EdDSA-signed releases (daily checks and <strong>Pluck → Check for Updates…</strong>). Before relaunching to install an update, it saves your plugin state and stops the audio engine cleanly.</li>
@@ -305,7 +306,7 @@
           <pre><code>tccutil reset Microphone pl.tepper.Pluck</code></pre>
 
           <h3>Reporting Bugs &amp; Diagnostics</h3>
-          <p>Before opening an issue on <a href="https://github.com/filiptepper/Pluck/issues" rel="noopener noreferrer">GitHub Issues</a>, run <strong>Help → Copy Audio Diagnostics</strong> and paste the report. It includes your macOS and Pluck versions, active/installed plugins, IN/OUT devices, buffer size, <code>Direct</code>/<code>Buffered</code> audio path, estimated latency, output gain, bypass state, startup flags, and MIDI status.</p>
+          <p>Before opening an issue on <a href="https://github.com/filiptepper/Pluck/issues" rel="noopener noreferrer">GitHub Issues</a>, run <strong>Help → Copy Audio Diagnostics</strong> and paste the report. It includes your macOS and Pluck versions, active/installed plugins, IN/OUT devices, buffer size, <code>Direct</code>/<code>Buffered</code> audio path, estimated latency, output gain, bypass state, startup/auto-reconnect flags, and MIDI status.</p>
         </section>
 
         <section id="changelog" class="docs-section">

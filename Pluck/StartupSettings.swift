@@ -5,7 +5,15 @@ import SwiftUI
 public enum StartupPreferenceKeys {
     public static let openInFullScreen = "pluck.openInFullScreen"
     public static let autoStartEngine = "pluck.autoStartEngine"
+    public static let autoReconnectAudio = "pluck.autoReconnectAudio"
     public static let suppressAutoStartOnNextLaunch = "pluck.suppressAutoStartOnNextLaunch"
+
+    public static func isAutoReconnectEnabled(in defaults: UserDefaults) -> Bool {
+        guard let stored = defaults.object(forKey: autoReconnectAudio) as? Bool else {
+            return true
+        }
+        return stored
+    }
 }
 
 /// Enters native macOS full screen at most once on launch when enabled.
@@ -180,6 +188,7 @@ struct SettingsView: View {
     @ObservedObject var manager: AudioEngineManager
     @AppStorage(StartupPreferenceKeys.openInFullScreen) private var openInFullScreen = false
     @AppStorage(StartupPreferenceKeys.autoStartEngine) private var autoStartEngine = false
+    @AppStorage(StartupPreferenceKeys.autoReconnectAudio) private var autoReconnectAudio = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -203,6 +212,23 @@ struct SettingsView: View {
                         }
                     }
                 Text("Starts the engine once the plugin loads. Waits if your saved audio device is disconnected, and skips when built-in feedback risk is detected.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 20)
+            }
+
+            Divider()
+
+            Text("Audio")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Auto-Reconnect Audio", isOn: $autoReconnectAudio)
+                    .onChange(of: autoReconnectAudio) { enabled in
+                        manager.handleAutoReconnectSettingChanged(enabled: enabled)
+                    }
+                Text("Re-selects a disconnected audio interface when it returns, and resumes audio if the engine was running.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

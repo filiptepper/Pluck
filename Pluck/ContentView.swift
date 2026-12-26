@@ -243,7 +243,12 @@ struct ContentView: View {
                             .frame(width: 24, alignment: .leading)
 
                         Picker("", selection: $manager.selectedInputDevice) {
-                            Text("None").tag(nil as AudioDevice?)
+                            if let disconnected = manager.disconnectedInputDevice {
+                                Text("\(disconnected.name) (Disconnected)").tag(nil as AudioDevice?)
+                                Divider()
+                            } else {
+                                Text("None").tag(nil as AudioDevice?)
+                            }
                             ForEach(manager.availableDevices.filter { $0.inputChannels > 0 }, id: \.self) { dev in
                                 Text(dev.name).tag(dev as AudioDevice?)
                             }
@@ -276,7 +281,12 @@ struct ContentView: View {
                             .frame(width: 24, alignment: .leading)
 
                         Picker("", selection: $manager.selectedOutputDevice) {
-                            Text("None").tag(nil as AudioDevice?)
+                            if let disconnected = manager.disconnectedOutputDevice {
+                                Text("\(disconnected.name) (Disconnected)").tag(nil as AudioDevice?)
+                                Divider()
+                            } else {
+                                Text("None").tag(nil as AudioDevice?)
+                            }
                             ForEach(manager.availableDevices.filter { $0.outputChannels > 0 }, id: \.self) { dev in
                                 Text(dev.name).tag(dev as AudioDevice?)
                             }

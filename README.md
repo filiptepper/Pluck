@@ -23,6 +23,7 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **Collapsible Sidebar**: Hide the controls sidebar with the title-bar sidebar button or **View → Hide Sidebar** (`Cmd+B`) to give the plugin editor the full window width. Pluck remembers whether it was hidden.
 - **Title-Bar Engine & Output Gain Controls**: Start/stop the audio engine and adjust post-plugin linear output gain (`-∞` to `+12 dB`, zero added latency, with live post-gain output metering) directly from the title bar, even while the sidebar is hidden.
 - **MIDI & Bluetooth MIDI Support**: Plug-and-play MIDI 1.0 forwarding to Helix Native and Helix Stadium Native from USB, 5-pin, Bluetooth LE pedals (built-in **Bluetooth MIDI…** pairing), and a virtual **`Pluck`** MIDI port for DAWs/backing-track apps — complete with a live **MIDI Monitor** and **Test MIDI** sender.
+- **Startup & Auto-Reconnect Settings (`Cmd+,`)**: Optional **Open in Full Screen** (native macOS full screen preserving sidebar state) and **Auto-Start Engine** (starts once the plugin loads, waits for saved devices, skips built-in feedback risk), plus **Auto-Reconnect Audio** (on by default; shows disconnected devices as `(Disconnected)`, re-selects them by UID or name when they return, and resumes audio if running).
 - **Automatic Updates**: Built-in **Sparkle 2** updater with EdDSA-signed releases, daily checks, and **Check for Updates…** in the menu bar — saves your plugin state cleanly before relaunching.
 
 ---
@@ -150,6 +151,7 @@ When input and output share the same non-multi-output device and sample rate, Pl
 - **Cmd + 1**: Switch to Helix Native (when installed).
 - **Cmd + 2**: Switch to Helix Stadium Native (when installed).
 - **Cmd + B**: Show / Hide Sidebar.
+- **Cmd + ,**: Open Settings window.
 - **Opt + Cmd + Up / Down**: Increase / Decrease Output Gain in 1 dB steps (`-∞` to `+12 dB`).
 - **Opt + Cmd + 0**: Reset Output Gain to `0.0 dB` (unity).
 

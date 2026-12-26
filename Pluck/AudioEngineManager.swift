@@ -5,12 +5,26 @@ import AudioToolbox
 import Accelerate
 import os
 
+/// Tracks an audio device that dropped while Pluck was open so it can be displayed and restored.
+public struct DisconnectedAudioDevice: Equatable, Sendable {
+    public let uid: String
+    public let name: String
+    public let inputChannel: Int?
+
+    public init(uid: String, name: String, inputChannel: Int? = nil) {
+        self.uid = uid
+        self.name = name
+        self.inputChannel = inputChannel
+    }
+}
+
 /// Strongly typed lifecycle state for `AudioEngineManager`.
 public enum EngineState: Equatable, Sendable {
     case idle
     case loadingPlugin(SupportedPlugin)
     case ready(SupportedPlugin, stoppedForSwitch: Bool)
     case waitingForSavedDevice
+    case waitingForReconnect(String)
     case autoStartSkipped(String)
     case starting
     case running
@@ -29,6 +43,8 @@ public enum EngineState: Equatable, Sendable {
             return "\(plugin.displayName) loaded."
         case .waitingForSavedDevice:
             return "Waiting for saved audio device to connect…"
+        case .waitingForReconnect(let deviceName):
+            return "Waiting for \(deviceName) to reconnect…"
         case .autoStartSkipped(let message):
             return message
         case .starting:
@@ -1149,6 +1165,8 @@ public final class AudioEngineManager: ObservableObject {
     /// happens in place.
     public var relaunchHandler: (@MainActor () -> Void)? = nil
     @Published public private(set) var availableDevices: [AudioDevice] = []
+    @Published public private(set) var disconnectedInputDevice: DisconnectedAudioDevice? = nil
+    @Published public private(set) var disconnectedOutputDevice: DisconnectedAudioDevice? = nil
     @Published public private(set) var micPermissionDenied: Bool = false
     @Published public private(set) var estimatedRoundTripLatencyMs: Double? = nil
     @Published public private(set) var pluginLatencyMs: Double? = nil
@@ -1180,6 +1198,7 @@ public final class AudioEngineManager: ObservableObject {
         didSet {
             guard isInitialized, !isSuppressingDidSet else { return }
             cancelPendingLaunchAutoStart()
+            clearReconnectWait(forInput: true)
             logger.info("Selected input device changed: \(self.selectedInputDevice?.name ?? "None", privacy: .public)")
             if let dev = selectedInputDevice {
                 userDefaults.set(dev.uid, forKey: Keys.selectedInputUID)
@@ -1198,6 +1217,7 @@ public final class AudioEngineManager: ObservableObject {
         didSet {
             guard isInitialized, !isSuppressingDidSet else { return }
             cancelPendingLaunchAutoStart()
+            clearReconnectWait(forInput: false)
             logger.info("Selected output device changed: \(self.selectedOutputDevice?.name ?? "None", privacy: .public)")
             if let dev = selectedOutputDevice {
                 userDefaults.set(dev.uid, forKey: Keys.selectedOutputUID)
@@ -1273,6 +1293,12 @@ public final class AudioEngineManager: ObservableObject {
     private let savedLaunchInputChannel: Int?
     private var pendingLaunchAutoStart: Bool = false
     private var launchedFromPluginSwitch: Bool = false
+    private var shouldResumeEngineOnReconnect: Bool = false
+    private var isAutoReconnectStartInFlight: Bool = false
+    private var reconnectRetriesRemaining: Int = 0
+    private var pendingReconnectStartWorkItem: DispatchWorkItem?
+    private let reconnectSettleDelay: TimeInterval
+    private let reconnectRetryDelay: TimeInterval
     private var isInitialized = false
     private var isActivated = false
     private var isSuppressingDidSet = false
@@ -1308,6 +1334,8 @@ public final class AudioEngineManager: ObservableObject {
         userDefaults: UserDefaults = .standard,
         fileManager: FileManager = .default,
         stateDirectoryURL: URL?,
+        reconnectSettleDelay: TimeInterval = 0.35,
+        reconnectRetryDelay: TimeInterval = 1.0,
         autoActivate: Bool = false
     ) {
         self.hardware = hardware
@@ -1318,6 +1346,8 @@ public final class AudioEngineManager: ObservableObject {
         self.userDefaults = userDefaults
         self.fileManager = fileManager
         self.stateDirectoryURL = stateDirectoryURL
+        self.reconnectSettleDelay = reconnectSettleDelay
+        self.reconnectRetryDelay = reconnectRetryDelay
 
         let devices = hardware.getAllDevices()
         self.availableDevices = devices
@@ -1391,6 +1421,13 @@ public final class AudioEngineManager: ObservableObject {
         }
         if let output = selectedOutputDevice, userDefaults.string(forKey: Keys.selectedOutputUID) == nil {
             userDefaults.set(output.uid, forKey: Keys.selectedOutputUID)
+        }
+    }
+
+    /// Cancels any active disconnect-reconnect wait when the user disables Auto-Reconnect Audio.
+    public func handleAutoReconnectSettingChanged(enabled: Bool) {
+        if !enabled {
+            cancelPendingReconnect(restoreState: true)
         }
     }
 
@@ -1473,6 +1510,7 @@ public final class AudioEngineManager: ObservableObject {
 
         let wasRunningOrStarting = isRunning || engineState == .starting
         pendingLaunchAutoStart = false
+        cancelPendingReconnect(restoreState: false)
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
 
@@ -1645,8 +1683,15 @@ public final class AudioEngineManager: ObservableObject {
     }
 
     public func startEngine() {
-        guard !isRunning, !engineState.isLoadingPlugin else { return }
+        startEngineInternal(isAutoReconnect: false)
+    }
+
+    private func startEngineInternal(isAutoReconnect: Bool) {
+        guard !isRunning, !engineState.isLoadingPlugin, engineState != .starting else { return }
         cancelPendingLaunchAutoStart()
+        if !isAutoReconnect {
+            cancelPendingReconnect(restoreState: false)
+        }
         activate()
 
         checkAndRequestMicrophoneAccess { [weak self] granted in
@@ -1667,6 +1712,7 @@ public final class AudioEngineManager: ObservableObject {
 
     public func stopEngine() {
         cancelPendingLaunchAutoStart()
+        cancelPendingReconnect(restoreState: true)
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
         savePluginState()
@@ -1691,6 +1737,8 @@ public final class AudioEngineManager: ObservableObject {
 
     /// Synchronously stops audio hardware and cleans up private aggregates before app termination.
     public func stopEngineSynchronouslyForTermination() {
+        pendingReconnectStartWorkItem?.cancel()
+        pendingReconnectStartWorkItem = nil
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
         outputGainModel.persistCurrentGain()
@@ -1730,7 +1778,7 @@ public final class AudioEngineManager: ObservableObject {
         - Est. Round-Trip Latency: \(latencyText) (Plugin: \(pluginLatencyText))\(activeSampleRate.map { String(format: "\n        - Active Sample Rate: %d Hz", Int($0.rounded())) } ?? "")
         - Output Gain: \(OutputGain.formattedDB(outputGainModel.gainDB))
         - Bypassed: \(isBypassed)
-        - Startup: Full Screen=\(userDefaults.bool(forKey: StartupPreferenceKeys.openInFullScreen)), Auto-Start Engine=\(userDefaults.bool(forKey: StartupPreferenceKeys.autoStartEngine))
+        - Startup: Full Screen=\(userDefaults.bool(forKey: StartupPreferenceKeys.openInFullScreen)), Auto-Start Engine=\(userDefaults.bool(forKey: StartupPreferenceKeys.autoStartEngine)), Auto-Reconnect Audio=\(StartupPreferenceKeys.isAutoReconnectEnabled(in: userDefaults))
         \(midiManager.buildDiagnosticsSection())
         """
     }
@@ -1826,6 +1874,9 @@ public final class AudioEngineManager: ObservableObject {
     ) {
         defer { engineStartCallbackObserver?() }
         guard latestPublishedVersion == version else { return }
+        shouldResumeEngineOnReconnect = false
+        isAutoReconnectStartInFlight = false
+        reconnectRetriesRemaining = 0
         logger.info("Audio engine active (\(transportMode.diagnosticsText, privacy: .public), est. latency \(latencyMs, format: .fixed(precision: 1)) ms, plugin \(pluginLatencyMs, format: .fixed(precision: 1)) ms, \(Int(sampleRate.rounded())) Hz).")
         estimatedRoundTripLatencyMs = latencyMs
         self.pluginLatencyMs = pluginLatencyMs
@@ -1842,6 +1893,30 @@ public final class AudioEngineManager: ObservableObject {
         pluginLatencyMs = nil
         activeTransportMode = nil
         activeSampleRate = nil
+        if isAutoReconnectStartInFlight && reconnectRetriesRemaining > 0 && disconnectedInputDevice == nil && disconnectedOutputDevice == nil {
+            reconnectRetriesRemaining -= 1
+            shouldResumeEngineOnReconnect = true
+            isAutoReconnectStartInFlight = false
+            let retryLabel: String = {
+                switch (selectedInputDevice?.name, selectedOutputDevice?.name) {
+                case (let inName?, let outName?):
+                    return inName == outName ? inName : "\(inName) and \(outName)"
+                case (let inName?, nil):
+                    return inName
+                case (nil, let outName?):
+                    return outName
+                case (nil, nil):
+                    return "audio device"
+                }
+            }()
+            engineState = .waitingForReconnect(retryLabel)
+            logger.warning("Auto-reconnect start failed (\(message, privacy: .public)); retrying in \(self.reconnectRetryDelay, format: .fixed(precision: 2))s.")
+            scheduleReconnectEngineStart(retriesRemaining: reconnectRetriesRemaining, delay: reconnectRetryDelay)
+            return
+        }
+        shouldResumeEngineOnReconnect = false
+        isAutoReconnectStartInFlight = false
+        reconnectRetriesRemaining = 0
         engineState = .error(message)
     }
 
@@ -1890,7 +1965,23 @@ public final class AudioEngineManager: ObservableObject {
             } else {
                 updatedOut = freshDevices.first(where: { $0.outputChannels > 0 })
             }
-        } else {
+
+            isSuppressingDidSet = true
+            selectedInputDevice = updatedIn
+            selectedOutputDevice = updatedOut
+            if let restoredInputChannel {
+                selectedInputChannel = restoredInputChannel
+            } else if let dev = updatedIn, selectedInputChannel >= dev.inputChannels {
+                selectedInputChannel = max(0, dev.inputChannels - 1)
+            }
+            isSuppressingDidSet = false
+
+            attemptLaunchAutoStartIfNeeded()
+            return
+        }
+
+        let autoReconnectEnabled = StartupPreferenceKeys.isAutoReconnectEnabled(in: userDefaults)
+        if !autoReconnectEnabled {
             if let curIn = currentIn {
                 if let match = freshDevices.first(where: { $0.uid == curIn.uid }) {
                     updatedIn = match
@@ -1908,9 +1999,88 @@ public final class AudioEngineManager: ObservableObject {
                     updatedOut = freshDevices.first(where: { $0.outputChannels > 0 })
                 }
             }
+
+            isSuppressingDidSet = true
+            selectedInputDevice = updatedIn
+            selectedOutputDevice = updatedOut
+            if let dev = updatedIn, selectedInputChannel >= dev.inputChannels {
+                selectedInputChannel = max(0, dev.inputChannels - 1)
+            }
+            isSuppressingDidSet = false
+
+            if let disconnected = missingName, wasDesiredRunning {
+                // Acoustic safety: never auto-switch to built-in mic while live!
+                pendingReconfigWorkItem?.cancel()
+                pendingReconfigWorkItem = nil
+                latestPublishedVersion += 1
+                let version = latestPublishedVersion
+                stopMeterTimer()
+                endActivityAssertion()
+                estimatedRoundTripLatencyMs = nil
+                pluginLatencyMs = nil
+                activeTransportMode = nil
+                activeSampleRate = nil
+                engineState = .error("Audio device '\(disconnected)' disconnected. Engine stopped.")
+                worker.stop(version: version)
+            } else if wasDesiredRunning && engineStoppedUnexpectedly {
+                logger.warning("Audio engine stopped unexpectedly after configuration change; reconfiguring.")
+                scheduleReconfigurationIfNeeded()
+            }
+            return
+        }
+
+        var newDisconnectedIn = disconnectedInputDevice
+        var newDisconnectedOut = disconnectedOutputDevice
+        var reconnectedAnyDevice = false
+
+        if let discIn = disconnectedInputDevice {
+            if let match = Self.matchReconnectedDevice(for: discIn, in: freshDevices, isInput: true) {
+                updatedIn = match
+                newDisconnectedIn = nil
+                reconnectedAnyDevice = true
+                if let savedCh = discIn.inputChannel {
+                    restoredInputChannel = min(max(0, savedCh), match.inputChannels - 1)
+                }
+                if match.uid != discIn.uid {
+                    userDefaults.set(match.uid, forKey: Keys.selectedInputUID)
+                }
+            } else {
+                updatedIn = nil
+            }
+        } else if let curIn = currentIn {
+            if let match = freshDevices.first(where: { $0.uid == curIn.uid && $0.inputChannels > 0 }) {
+                updatedIn = match
+            } else {
+                newDisconnectedIn = DisconnectedAudioDevice(uid: curIn.uid, name: curIn.name, inputChannel: selectedInputChannel)
+                updatedIn = nil
+                missingName = curIn.name
+            }
+        }
+
+        if let discOut = disconnectedOutputDevice {
+            if let match = Self.matchReconnectedDevice(for: discOut, in: freshDevices, isInput: false) {
+                updatedOut = match
+                newDisconnectedOut = nil
+                reconnectedAnyDevice = true
+                if match.uid != discOut.uid {
+                    userDefaults.set(match.uid, forKey: Keys.selectedOutputUID)
+                }
+            } else {
+                updatedOut = nil
+            }
+        } else if let curOut = currentOut {
+            if let match = freshDevices.first(where: { $0.uid == curOut.uid && $0.outputChannels > 0 }) {
+                updatedOut = match
+            } else {
+                newDisconnectedOut = DisconnectedAudioDevice(uid: curOut.uid, name: curOut.name)
+                updatedOut = nil
+                if missingName == nil { missingName = curOut.name }
+            }
         }
 
         isSuppressingDidSet = true
+        disconnectedInputDevice = newDisconnectedIn
+        disconnectedOutputDevice = newDisconnectedOut
         selectedInputDevice = updatedIn
         selectedOutputDevice = updatedOut
         if let restoredInputChannel {
@@ -1920,29 +2090,158 @@ public final class AudioEngineManager: ObservableObject {
         }
         isSuppressingDidSet = false
 
-        if let disconnected = missingName, wasDesiredRunning {
-            // Acoustic safety: never auto-switch to built-in mic while live!
-            pendingReconfigWorkItem?.cancel()
-            pendingReconfigWorkItem = nil
-            latestPublishedVersion += 1
-            let version = latestPublishedVersion
-            stopMeterTimer()
-            endActivityAssertion()
-            estimatedRoundTripLatencyMs = nil
-            pluginLatencyMs = nil
-            activeTransportMode = nil
-            activeSampleRate = nil
-            engineState = .error("Audio device '\(disconnected)' disconnected. Engine stopped.")
-            worker.stop(version: version)
+        let waitingLabel = Self.waitingDeviceLabel(input: newDisconnectedIn, output: newDisconnectedOut)
+
+        if missingName != nil {
+            pendingReconnectStartWorkItem?.cancel()
+            pendingReconnectStartWorkItem = nil
+            if wasDesiredRunning || isAutoReconnectStartInFlight {
+                shouldResumeEngineOnReconnect = true
+                isAutoReconnectStartInFlight = false
+                pendingReconfigWorkItem?.cancel()
+                pendingReconfigWorkItem = nil
+                latestPublishedVersion += 1
+                let version = latestPublishedVersion
+                stopMeterTimer()
+                endActivityAssertion()
+                estimatedRoundTripLatencyMs = nil
+                pluginLatencyMs = nil
+                activeTransportMode = nil
+                activeSampleRate = nil
+                worker.stop(version: version)
+            }
+            if let waitingLabel {
+                engineState = .waitingForReconnect(waitingLabel)
+            }
+        } else if let waitingLabel {
+            engineState = .waitingForReconnect(waitingLabel)
+        } else if reconnectedAnyDevice {
+            if shouldResumeEngineOnReconnect {
+                if hasAcousticFeedbackRisk {
+                    shouldResumeEngineOnReconnect = false
+                    isAutoReconnectStartInFlight = false
+                    reconnectRetriesRemaining = 0
+                    engineState = .autoStartSkipped("Auto-reconnect skipped: built-in microphone and speaker feedback risk.")
+                } else if !isRunning, !engineState.isLoadingPlugin, engineState != .starting {
+                    scheduleReconnectEngineStart(retriesRemaining: 1, delay: reconnectSettleDelay)
+                }
+            } else if case .waitingForReconnect = engineState {
+                restoreIdleOrReadyState()
+            }
         } else if wasDesiredRunning && engineStoppedUnexpectedly {
             logger.warning("Audio engine stopped unexpectedly after configuration change; reconfiguring.")
             scheduleReconfigurationIfNeeded()
-        } else if pendingLaunchAutoStart && !wasDesiredRunning {
-            attemptLaunchAutoStartIfNeeded()
         }
     }
 
     // MARK: - Private MainActor Helpers
+
+    private static func matchReconnectedDevice(
+        for disconnected: DisconnectedAudioDevice,
+        in devices: [AudioDevice],
+        isInput: Bool
+    ) -> AudioDevice? {
+        let eligible = devices.filter { isInput ? $0.inputChannels > 0 : $0.outputChannels > 0 }
+        if let byUID = eligible.first(where: { $0.uid == disconnected.uid }) {
+            return byUID
+        }
+        return eligible.first(where: { $0.name == disconnected.name })
+    }
+
+    private static func waitingDeviceLabel(
+        input: DisconnectedAudioDevice?,
+        output: DisconnectedAudioDevice?
+    ) -> String? {
+        switch (input, output) {
+        case (let inDev?, let outDev?):
+            return inDev.name == outDev.name ? inDev.name : "\(inDev.name) and \(outDev.name)"
+        case (let inDev?, nil):
+            return inDev.name
+        case (nil, let outDev?):
+            return outDev.name
+        case (nil, nil):
+            return nil
+        }
+    }
+
+    private func restoreIdleOrReadyState() {
+        if let loaded = loadedPlugin, activeUnit != nil {
+            engineState = .ready(loaded, stoppedForSwitch: false)
+        } else {
+            engineState = .idle
+        }
+    }
+
+    private func cancelPendingReconnect(restoreState: Bool) {
+        pendingReconnectStartWorkItem?.cancel()
+        pendingReconnectStartWorkItem = nil
+        shouldResumeEngineOnReconnect = false
+        isAutoReconnectStartInFlight = false
+        reconnectRetriesRemaining = 0
+        disconnectedInputDevice = nil
+        disconnectedOutputDevice = nil
+        if restoreState, case .waitingForReconnect = engineState {
+            restoreIdleOrReadyState()
+        }
+    }
+
+    private func clearReconnectWait(forInput: Bool) {
+        let hadWait = pendingReconnectStartWorkItem != nil || shouldResumeEngineOnReconnect || isAutoReconnectStartInFlight || disconnectedInputDevice != nil || disconnectedOutputDevice != nil
+        guard hadWait else { return }
+        pendingReconnectStartWorkItem?.cancel()
+        pendingReconnectStartWorkItem = nil
+        shouldResumeEngineOnReconnect = false
+        isAutoReconnectStartInFlight = false
+        reconnectRetriesRemaining = 0
+        if forInput {
+            disconnectedInputDevice = nil
+        } else {
+            disconnectedOutputDevice = nil
+        }
+        if case .waitingForReconnect = engineState {
+            if let remainingLabel = Self.waitingDeviceLabel(input: disconnectedInputDevice, output: disconnectedOutputDevice) {
+                engineState = .waitingForReconnect(remainingLabel)
+            } else {
+                restoreIdleOrReadyState()
+            }
+        }
+    }
+
+    private func scheduleReconnectEngineStart(retriesRemaining: Int, delay: TimeInterval) {
+        pendingReconnectStartWorkItem?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                self.pendingReconnectStartWorkItem = nil
+                guard self.shouldResumeEngineOnReconnect,
+                      self.disconnectedInputDevice == nil,
+                      self.disconnectedOutputDevice == nil,
+                      self.selectedInputDevice != nil,
+                      self.selectedOutputDevice != nil,
+                      !self.isRunning,
+                      !self.engineState.isLoadingPlugin,
+                      self.engineState != .starting else {
+                    return
+                }
+                if self.hasAcousticFeedbackRisk {
+                    self.shouldResumeEngineOnReconnect = false
+                    self.isAutoReconnectStartInFlight = false
+                    self.reconnectRetriesRemaining = 0
+                    self.engineState = .autoStartSkipped("Auto-reconnect skipped: built-in microphone and speaker feedback risk.")
+                    return
+                }
+                self.reconnectRetriesRemaining = retriesRemaining
+                self.isAutoReconnectStartInFlight = true
+                self.startEngineInternal(isAutoReconnect: true)
+            }
+        }
+        pendingReconnectStartWorkItem = workItem
+        if delay <= 0 {
+            DispatchQueue.main.async(execute: workItem)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+        }
+    }
 
     private func cancelPendingLaunchAutoStart() {
         guard pendingLaunchAutoStart || engineState == .waitingForSavedDevice else { return }

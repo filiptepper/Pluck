@@ -760,9 +760,11 @@ final class PluckTests: XCTestCase {
         XCTAssertTrue(manager.isRunning)
 
         hardware.simulateDeviceListChange([builtInMic, headphones])
-        await waitUntil { manager.engineState.isError && !backend.isRunning }
+        await waitUntil { manager.engineState == .waitingForReconnect("Scarlett 2i2") && !backend.isRunning }
 
-        XCTAssertTrue(manager.engineState.isError)
+        XCTAssertEqual(manager.engineState, .waitingForReconnect("Scarlett 2i2"))
+        XCTAssertEqual(manager.disconnectedInputDevice?.uid, "usb-scarlett")
+        XCTAssertNil(manager.selectedInputDevice)
         XCTAssertFalse(backend.isRunning)
         XCTAssertEqual(backend.configureCount, 1, "The engine must not restart on the built-in microphone.")
     }
@@ -2134,8 +2136,8 @@ final class PluckTests: XCTestCase {
         backend.setSimulatedEngineRunning(false)
         hardware.simulateDeviceListChange([])
 
-        await waitUntil { manager.engineState.isError && !backend.isRunning }
-        XCTAssertTrue(manager.engineState.isError)
+        await waitUntil { manager.engineState == .waitingForReconnect("Scarlett") && !backend.isRunning }
+        XCTAssertEqual(manager.engineState, .waitingForReconnect("Scarlett"))
         XCTAssertEqual(backend.configureCount, countBeforeDisconnect)
         XCTAssertNil(manager.activeTransportMode)
     }
@@ -2205,6 +2207,7 @@ final class PluckTests: XCTestCase {
         backend.returnsStandInUnit = true
         let defaults = makeIsolatedDefaults()
         defaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        defaults.set(false, forKey: StartupPreferenceKeys.autoReconnectAudio)
         defaults.set("usb-scarlett", forKey: "pluck.selectedInputUID")
         defaults.set("usb-scarlett", forKey: "pluck.selectedOutputUID")
         defaults.set(1, forKey: "pluck.selectedInputChannel")
@@ -2403,6 +2406,7 @@ final class PluckTests: XCTestCase {
         backend.returnsStandInUnit = true
         let defaults = makeIsolatedDefaults()
         defaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        defaults.set(false, forKey: StartupPreferenceKeys.autoReconnectAudio)
         defaults.set("usb-scarlett", forKey: "pluck.selectedInputUID")
         defaults.set("usb-scarlett", forKey: "pluck.selectedOutputUID")
 
@@ -2476,6 +2480,272 @@ final class PluckTests: XCTestCase {
         manager2.persistCurrentDeviceSelectionsIfNeeded()
         XCTAssertEqual(existingDefaults.string(forKey: "pluck.selectedInputUID"), "saved-in-uid")
         XCTAssertEqual(existingDefaults.string(forKey: "pluck.selectedOutputUID"), "saved-out-uid")
+    }
+
+    // MARK: - Auto-Reconnect Audio Tests
+
+    @MainActor
+    func testAutoReconnectResumesEngineAndRestoresInputChannelWhenInterfaceReturns() async {
+        let usb = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [usb], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+        defaults.set(1, forKey: "pluck.selectedInputChannel")
+        defaults.set("usb-scarlett", forKey: "pluck.selectedInputUID")
+        defaults.set("usb-scarlett", forKey: "pluck.selectedOutputUID")
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.01
+        )
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+        XCTAssertEqual(manager.selectedInputChannel, 1)
+        XCTAssertEqual(backend.configureCount, 1)
+
+        hardware.simulateDeviceListChange([])
+        await waitUntil { manager.engineState == .waitingForReconnect("Scarlett 2i2") && !backend.isRunning }
+        XCTAssertEqual(manager.disconnectedInputDevice?.uid, "usb-scarlett")
+        XCTAssertEqual(manager.disconnectedOutputDevice?.uid, "usb-scarlett")
+        XCTAssertNil(manager.selectedInputDevice)
+        XCTAssertNil(manager.selectedOutputDevice)
+
+        hardware.simulateDeviceListChange([usb])
+        await waitUntil { manager.isRunning }
+        XCTAssertEqual(manager.selectedInputDevice?.uid, "usb-scarlett")
+        XCTAssertEqual(manager.selectedOutputDevice?.uid, "usb-scarlett")
+        XCTAssertEqual(manager.selectedInputChannel, 1)
+        XCTAssertNil(manager.disconnectedInputDevice)
+        XCTAssertNil(manager.disconnectedOutputDevice)
+        XCTAssertEqual(backend.configureCount, 2)
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Auto-Reconnect Audio=true"))
+    }
+
+    @MainActor
+    func testAutoReconnectWhenStoppedReselectsWithoutStartingEngine() async {
+        let usb = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [usb], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.01
+        )
+        manager.activate()
+        await waitUntil { manager.availableDevices.contains(where: { $0.uid == "usb-scarlett" }) }
+
+        hardware.simulateDeviceListChange([])
+        await waitUntil { manager.engineState == .waitingForReconnect("Scarlett 2i2") }
+        XCTAssertEqual(manager.disconnectedInputDevice?.name, "Scarlett 2i2")
+
+        hardware.simulateDeviceListChange([usb])
+        await waitUntil { manager.selectedInputDevice?.uid == "usb-scarlett" && manager.disconnectedInputDevice == nil }
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 0)
+        XCTAssertEqual(manager.engineState, .idle)
+    }
+
+    @MainActor
+    func testAutoReconnectMatchesByExactNameWhenUSBPortChangesUID() async {
+        let usbPort1 = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "scarlett-port-1", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let usbPort2 = AudioDevice(deviceID: 11, name: "Scarlett 2i2", uid: "scarlett-port-2", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [usbPort1], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.01
+        )
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+
+        hardware.simulateDeviceListChange([])
+        await waitUntil { manager.engineState == .waitingForReconnect("Scarlett 2i2") }
+
+        hardware.simulateDeviceListChange([usbPort2])
+        await waitUntil { manager.isRunning }
+        XCTAssertEqual(manager.selectedInputDevice?.uid, "scarlett-port-2")
+        XCTAssertEqual(manager.selectedOutputDevice?.uid, "scarlett-port-2")
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedInputUID"), "scarlett-port-2")
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedOutputUID"), "scarlett-port-2")
+    }
+
+    @MainActor
+    func testAutoReconnectDualDeviceWaitsForBothToReturn() async {
+        let usb = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let headphones = AudioDevice(deviceID: 20, name: "Headphones", uid: "hp-uid", inputChannels: 0, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [usb, headphones], defaultInputID: 10, defaultOutputID: 20)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.01
+        )
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+
+        hardware.simulateDeviceListChange([])
+        await waitUntil { manager.engineState == .waitingForReconnect("Scarlett 2i2 and Headphones") }
+
+        hardware.simulateDeviceListChange([usb])
+        await waitUntil { manager.selectedInputDevice?.uid == "usb-scarlett" && manager.disconnectedInputDevice == nil }
+        XCTAssertEqual(manager.disconnectedOutputDevice?.uid, "hp-uid")
+        XCTAssertEqual(manager.engineState, .waitingForReconnect("Headphones"))
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 1)
+
+        hardware.simulateDeviceListChange([usb, headphones])
+        await waitUntil { manager.isRunning }
+        XCTAssertEqual(manager.selectedOutputDevice?.uid, "hp-uid")
+        XCTAssertEqual(backend.configureCount, 2)
+    }
+
+    @MainActor
+    func testAutoReconnectCancelledByStopOrManualDevicePick() async {
+        let usb = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let alt = AudioDevice(deviceID: 15, name: "Other Interface", uid: "other-uid", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+
+        // Case 1: Cancelled by stopEngine()
+        let stopHardware = MockAudioHardware(devices: [usb], defaultInputID: 10, defaultOutputID: 10)
+        let stopBackend = MockAudioBackend()
+        let stopManager = AudioEngineManager(
+            hardware: stopHardware,
+            backend: stopBackend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: makeIsolatedDefaults(),
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.01
+        )
+        stopManager.startEngine()
+        await waitUntil { stopManager.isRunning }
+
+        stopHardware.simulateDeviceListChange([])
+        await waitUntil { stopManager.engineState == .waitingForReconnect("Scarlett 2i2") }
+        stopManager.stopEngine()
+        XCTAssertNil(stopManager.disconnectedInputDevice)
+        XCTAssertEqual(stopManager.engineState, .idle)
+
+        stopHardware.simulateDeviceListChange([usb])
+        await waitUntil { stopManager.availableDevices.contains(where: { $0.uid == "usb-scarlett" }) }
+        XCTAssertFalse(stopManager.isRunning)
+        XCTAssertEqual(stopBackend.configureCount, 1)
+
+        // Case 2: Cancelled by manual device selection
+        let pickHardware = MockAudioHardware(devices: [usb, alt], defaultInputID: 10, defaultOutputID: 10)
+        let pickBackend = MockAudioBackend()
+        let pickManager = AudioEngineManager(
+            hardware: pickHardware,
+            backend: pickBackend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: makeIsolatedDefaults(),
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.01
+        )
+        pickManager.startEngine()
+        await waitUntil { pickManager.isRunning }
+
+        pickHardware.simulateDeviceListChange([alt])
+        await waitUntil { pickManager.engineState == .waitingForReconnect("Scarlett 2i2") }
+        pickManager.selectedInputDevice = alt
+        pickManager.selectedOutputDevice = alt
+        XCTAssertNil(pickManager.disconnectedInputDevice)
+        XCTAssertNil(pickManager.disconnectedOutputDevice)
+
+        pickHardware.simulateDeviceListChange([alt, usb])
+        await waitUntil { pickManager.availableDevices.contains(where: { $0.uid == "usb-scarlett" }) }
+        XCTAssertEqual(pickManager.selectedInputDevice?.uid, "other-uid")
+        XCTAssertFalse(pickManager.isRunning)
+        XCTAssertEqual(pickBackend.configureCount, 1)
+    }
+
+    @MainActor
+    func testAutoReconnectDisabledFallsBackToErrorAndManualRestart() async {
+        let usb = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [usb], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+        defaults.set(false, forKey: StartupPreferenceKeys.autoReconnectAudio)
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.01
+        )
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+
+        hardware.simulateDeviceListChange([])
+        await waitUntil { manager.engineState.isError && !backend.isRunning }
+        XCTAssertEqual(backend.configureCount, 1)
+
+        hardware.simulateDeviceListChange([usb])
+        await waitUntil { manager.availableDevices.contains(where: { $0.uid == "usb-scarlett" }) }
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 1)
+    }
+
+    @MainActor
+    func testAutoReconnectRetriesOnceOnTransientStartFailure() async {
+        let usb = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [usb], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory(),
+            reconnectSettleDelay: 0,
+            reconnectRetryDelay: 0.02
+        )
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+        XCTAssertEqual(backend.configureCount, 1)
+
+        hardware.simulateDeviceListChange([])
+        await waitUntil { manager.engineState == .waitingForReconnect("Scarlett 2i2") }
+
+        // First reconnect attempt fails transiently; second retry succeeds.
+        backend.shouldThrowOnStart = true
+        manager.engineStartCallbackObserver = nil
+        hardware.simulateDeviceListChange([usb])
+        await waitUntil { backend.configureCount >= 2 }
+        backend.shouldThrowOnStart = false
+
+        await waitUntil { manager.isRunning }
+        XCTAssertEqual(backend.configureCount, 3)
+        XCTAssertTrue(manager.isRunning)
     }
 
     // MARK: - Opt-in Real Hardware Tests
