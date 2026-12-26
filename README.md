@@ -10,7 +10,8 @@ It decouples input and output routing, letting you plug your guitar into any phy
 
 ## Key Features
 
-- **Dedicated CoreAudio HAL Input Capturer**: Direct, low-overhead hardware capture via AUHAL with exact channel mapping.
+- **Automatic Single-Device Direct Mode**: When input and output use the same non-multi-output audio interface at a matching sample rate, Pluck bypasses the ring buffer via a zero-latency in-process `InputChannelSelectAudioUnit` (~10.7 ms lower latency at 48 kHz), with automatic fallback to buffered mode and a `Direct` / `Buffered` sidebar indicator.
+- **Dedicated CoreAudio HAL Input Capturer**: Direct, low-overhead hardware capture via AUHAL with exact channel mapping when input and output use separate devices.
 - **Lock-Free Atomic SPSC Ring Buffer**: Power-of-two, memory-barrier synchronized lock-free ring buffer bridging the real-time IO render thread to `AVAudioSourceNode` without lock contention or memory allocation.
 - **Adaptive Clock Drift Protection**: Monitors fill levels between independent input and output hardware clocks, preventing buffer underruns while maintaining minimal latency.
 - **Flexible Channel Routing**: Select any physical input channel (e.g. Input 1 or Input 2) and route to stereo or multi-channel outputs with automatic channel mirroring.
@@ -84,7 +85,35 @@ Pluck does not track bulky `.xcodeproj` bundles in Git. Instead, it generates a 
 
 ## Architecture
 
-`AVAudioEngine` attaches directly to a single hardware output device. To capture from a separate physical guitar interface without creating system-wide aggregate devices:
+Pluck automatically picks the lowest-latency path for the selected routing:
+
+### Single-Device Direct Mode
+When input and output share the same non-multi-output device and sample rate, Pluck skips the ring buffer entirely and runs full-duplex inside a single `AVAudioEngine` IO cycle:
+
+```
+[ Guitar Audio Interface (Input) ]
+                │
+                ▼
+[ AVAudioEngine.inputNode ] (Native N-ch Hardware Format)
+                │
+                ▼
+[ InputChannelSelectAudioUnit ] (Zero-Latency Mono Extract + Inline RMS/Peak)
+                │
+                ▼
+[ Line 6 Helix Native / Helix Stadium Native AU ] (Stereo Processing)
+                │
+                ▼
+[ RampedGainAudioUnit ] (Zero-Latency Post-Plugin Gain)
+                │
+                ▼
+[ AVAudioEngine OutputNode ] (Multi-Channel Mirroring)
+                │
+                ▼
+[ Guitar Audio Interface (Output) ]
+```
+
+### Dual-Device / Multi-Output Buffered Mode
+`AVAudioEngine` attaches directly to a single hardware output device. To capture from a separate physical guitar interface without creating system-wide aggregate devices (or if direct duplex setup fails), Pluck falls back cleanly to the buffered path:
 
 ```
 [ Guitar Audio Interface ]

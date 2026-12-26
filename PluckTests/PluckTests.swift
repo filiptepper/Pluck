@@ -129,6 +129,25 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     private var _appliedOutputGains: [Float] = []
     private var _lastConfiguredOutputGain: Float? = nil
     private var _lastPreparedOutputGain: Float? = nil
+    private var _lastPreferDirectMode: Bool? = nil
+    private var _simulatedFallbackReason: String? = nil
+
+    var isEngineRunning: Bool {
+        lock.withLock { _isRunning }
+    }
+
+    var lastPreferDirectMode: Bool? {
+        lock.withLock { _lastPreferDirectMode }
+    }
+
+    var simulatedFallbackReason: String? {
+        get { lock.withLock { _simulatedFallbackReason } }
+        set { lock.withLock { _simulatedFallbackReason = newValue } }
+    }
+
+    func setSimulatedEngineRunning(_ running: Bool) {
+        lock.withLock { _isRunning = running }
+    }
 
     var isInstantiatingPlugin: Bool {
         lock.withLock { _isInstantiatingPlugin }
@@ -287,21 +306,30 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
         outputGainDB: Float,
+        preferDirectMode: Bool,
         shouldStart: Bool
-    ) throws {
+    ) throws -> AudioTransportMode {
         let gate: DispatchSemaphore? = lock.withLock {
             _isConfiguring = true
             return _configureGate
         }
         gate?.wait()
-        try lock.withLock {
+        return try lock.withLock {
             _isConfiguring = false
             _configureCount += 1
             _lastConfiguredOutputGain = outputGainDB
+            _lastPreferDirectMode = preferDirectMode
             if _shouldThrowOnStart {
                 throw NSError(domain: "MockAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Simulated start error"])
             }
             _isRunning = shouldStart
+            if preferDirectMode {
+                if let reason = _simulatedFallbackReason {
+                    return .buffered(fallbackReason: reason)
+                }
+                return .direct
+            }
+            return .buffered(fallbackReason: nil)
         }
     }
 
@@ -1858,6 +1886,258 @@ final class PluckTests: XCTestCase {
         XCTAssertLessThan(maxMuteDelta, 0.01)
         XCTAssertEqual(muted.left.last!, 0.0, accuracy: 1e-6)
         XCTAssertEqual(muted.right.last!, 0.0, accuracy: 1e-6)
+    }
+
+    func testInputChannelSelectAudioUnitOfflineMultiChannelExtractionAndMetering() throws {
+        let sampleRate = 48000.0
+        let monoFormat = try XCTUnwrap(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ))
+        let blockFrames: AVAudioFrameCount = 256
+
+        let cases: [(channels: UInt32, pick: Int)] = [
+            (1, 0),
+            (2, 1),
+            (4, 2),
+            (8, 5),
+            (4, 9), // Out-of-range channel -> silence + zero metrics
+        ]
+
+        for testCase in cases {
+            let inputFormat: AVAudioFormat
+            if testCase.channels <= 2 {
+                inputFormat = try XCTUnwrap(AVAudioFormat(
+                    commonFormat: .pcmFormatFloat32,
+                    sampleRate: sampleRate,
+                    channels: testCase.channels,
+                    interleaved: false
+                ))
+            } else {
+                let layout = try XCTUnwrap(AVAudioChannelLayout(
+                    layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | testCase.channels
+                ))
+                inputFormat = AVAudioFormat(
+                    commonFormat: .pcmFormatFloat32,
+                    sampleRate: sampleRate,
+                    interleaved: false,
+                    channelLayout: layout
+                )
+            }
+
+            let ringBuffer = AudioRingBuffer(capacity: 1024)
+            let pair = try InputChannelSelectAudioUnit.makeNode(
+                inputFormat: inputFormat,
+                monoFormat: monoFormat,
+                inputChannel: testCase.pick,
+                ringBuffer: ringBuffer
+            )
+            XCTAssertEqual(pair.unit.latency, 0.0)
+            XCTAssertEqual(pair.unit.tailTime, 0.0)
+            XCTAssertFalse(pair.unit.canProcessInPlace)
+
+            let engine = AVAudioEngine()
+            let src = AVAudioSourceNode(format: inputFormat) { _, _, frameCount, audioBufferList -> OSStatus in
+                let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+                for ch in 0..<abl.count {
+                    guard let ptr = abl[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                    let value = Float(ch + 1) * 0.1
+                    for i in 0..<Int(frameCount) {
+                        ptr[i] = value
+                    }
+                }
+                return noErr
+            }
+
+            engine.attach(src)
+            engine.attach(pair.node)
+            engine.connect(src, to: pair.node, format: inputFormat)
+            engine.connect(pair.node, to: engine.outputNode, format: monoFormat)
+
+            try engine.enableManualRenderingMode(.offline, format: monoFormat, maximumFrameCount: blockFrames)
+            try engine.start()
+            defer { engine.stop() }
+
+            let outBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: blockFrames))
+            let status = try engine.renderOffline(blockFrames, to: outBuf)
+            XCTAssertEqual(status, .success)
+
+            let outData = try XCTUnwrap(outBuf.floatChannelData?[0])
+            let expected: Float = testCase.pick < Int(testCase.channels) ? Float(testCase.pick + 1) * 0.1 : 0.0
+            for i in 0..<Int(outBuf.frameLength) {
+                XCTAssertEqual(outData[i], expected, accuracy: 1e-5, "channels=\(testCase.channels) pick=\(testCase.pick) frame=\(i)")
+            }
+
+            let metrics = ringBuffer.consumeInputMetrics()
+            XCTAssertEqual(metrics.rms, expected, accuracy: 1e-4)
+            XCTAssertEqual(metrics.peak, expected, accuracy: 1e-4)
+        }
+    }
+
+    func testAudioTransportModeCanAttemptDirectAndLatencyMath() {
+        XCTAssertTrue(AudioTransportMode.canAttemptDirect(
+            inputDeviceID: 10,
+            targetOutputDeviceID: 10,
+            isMultiOutput: false,
+            captureSampleRate: 48000,
+            targetSampleRate: 48000
+        ))
+        XCTAssertFalse(AudioTransportMode.canAttemptDirect(
+            inputDeviceID: 10,
+            targetOutputDeviceID: 20,
+            isMultiOutput: false,
+            captureSampleRate: 48000,
+            targetSampleRate: 48000
+        ))
+        XCTAssertFalse(AudioTransportMode.canAttemptDirect(
+            inputDeviceID: 10,
+            targetOutputDeviceID: 10,
+            isMultiOutput: true,
+            captureSampleRate: 48000,
+            targetSampleRate: 48000
+        ))
+        XCTAssertFalse(AudioTransportMode.canAttemptDirect(
+            inputDeviceID: 10,
+            targetOutputDeviceID: 10,
+            isMultiOutput: false,
+            captureSampleRate: 44100,
+            targetSampleRate: 48000
+        ))
+
+        let direct = AudioTransportMode.estimatedRoundTripLatencyMs(
+            inputLatencyFrames: 64,
+            outputLatencyFrames: 64,
+            bufferSize: 128,
+            sampleRate: 48000,
+            transportMode: .direct,
+            pluginLatencySeconds: 0.002
+        )
+        let buffered = AudioTransportMode.estimatedRoundTripLatencyMs(
+            inputLatencyFrames: 64,
+            outputLatencyFrames: 64,
+            bufferSize: 128,
+            sampleRate: 48000,
+            transportMode: .buffered(fallbackReason: nil),
+            pluginLatencySeconds: 0.002
+        )
+
+        let expectedRingMs = (512.0 / 48000.0) * 1000.0
+        XCTAssertEqual(direct.pluginMs, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(buffered.pluginMs, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(buffered.totalMs - direct.totalMs, expectedRingMs, accuracy: 1e-4)
+        XCTAssertEqual(AudioTransportMode.direct.badgeText, "Direct")
+        XCTAssertEqual(AudioTransportMode.buffered(fallbackReason: nil).badgeText, "Buffered")
+    }
+
+    @MainActor
+    func testEngineUsesDirectModeForSameDeviceAndBufferedForDifferentDevices() async {
+        let iface = AudioDevice(deviceID: 10, name: "Scarlett", uid: "scarlett-uid", inputChannels: 4, outputChannels: 4, sampleRate: 48000)
+        let phones = AudioDevice(deviceID: 20, name: "Headphones", uid: "hp-uid", inputChannels: 0, outputChannels: 2, sampleRate: 48000)
+        let multiOut = AudioDevice(deviceID: 30, name: "Multi-Output", uid: "~:AMS2_StackedOutput:1", inputChannels: 0, outputChannels: 2, sampleRate: 48000, isMultiOutput: true)
+
+        let hardware = MockAudioHardware(devices: [iface, phones, multiOut], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, microphonePermission: MockMicrophonePermission(), userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
+
+        // 1. Same physical device -> Direct mode
+        manager.startEngine()
+        await waitUntil { manager.isRunning && backend.configureCount >= 1 }
+        XCTAssertTrue(manager.isRunning)
+        XCTAssertEqual(backend.lastPreferDirectMode, true)
+        XCTAssertEqual(manager.activeTransportMode, .direct)
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Direct"))
+        let directLatency = try! XCTUnwrap(manager.estimatedRoundTripLatencyMs)
+
+        // 2. Different output device -> Buffered mode (higher latency by ring buffer)
+        manager.selectedOutputDevice = phones
+        await waitUntil { manager.isRunning && backend.configureCount >= 2 }
+        XCTAssertTrue(manager.isRunning)
+        XCTAssertEqual(backend.lastPreferDirectMode, false)
+        XCTAssertEqual(manager.activeTransportMode, .buffered(fallbackReason: nil))
+        let bufferedLatency = try! XCTUnwrap(manager.estimatedRoundTripLatencyMs)
+        XCTAssertEqual(bufferedLatency - directLatency, (512.0 / 48000.0) * 1000.0, accuracy: 0.01)
+
+        // 3. Multi-output device -> Buffered mode
+        manager.selectedOutputDevice = multiOut
+        await waitUntil { manager.isRunning && backend.configureCount >= 3 }
+        XCTAssertTrue(manager.isRunning)
+        XCTAssertEqual(backend.lastPreferDirectMode, false)
+        XCTAssertEqual(manager.activeTransportMode, .buffered(fallbackReason: nil))
+
+        // 4. Same device with direct-mode failure -> Fallback to Buffered with reason
+        backend.simulatedFallbackReason = "Unsupported format"
+        manager.selectedOutputDevice = iface
+        await waitUntil { manager.isRunning && backend.configureCount >= 4 }
+        XCTAssertTrue(manager.isRunning)
+        XCTAssertEqual(backend.lastPreferDirectMode, true)
+        XCTAssertEqual(manager.activeTransportMode, .buffered(fallbackReason: "Unsupported format"))
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Unsupported format"))
+        XCTAssertEqual(try! XCTUnwrap(manager.estimatedRoundTripLatencyMs), bufferedLatency, accuracy: 0.01)
+
+        manager.stopEngine()
+        XCTAssertNil(manager.activeTransportMode)
+        XCTAssertNil(manager.activeSampleRate)
+    }
+
+    @MainActor
+    func testBufferSizeChangeReconfiguresAndUpdatesLatency() async {
+        let iface = AudioDevice(deviceID: 10, name: "Scarlett", uid: "scarlett-uid", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [iface], defaultInputID: 10, defaultOutputID: 10)
+        hardware.bufferSizes[10] = 128
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, microphonePermission: MockMicrophonePermission(), userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
+
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+        XCTAssertTrue(manager.isRunning)
+        let latency128 = try! XCTUnwrap(manager.estimatedRoundTripLatencyMs)
+        XCTAssertEqual(backend.configureCount, 1)
+
+        manager.selectedBufferSize = 256
+        await waitUntil { backend.configureCount >= 2 && manager.isRunning }
+        XCTAssertEqual(backend.configureCount, 2)
+        XCTAssertTrue(manager.isRunning)
+        let latency256 = try! XCTUnwrap(manager.estimatedRoundTripLatencyMs)
+        // Direct mode adds 2 * (256 - 128) = 256 frames (~5.33 ms at 48 kHz)
+        XCTAssertEqual(latency256 - latency128, (256.0 / 48000.0) * 1000.0, accuracy: 0.01)
+
+        manager.stopEngine()
+    }
+
+    @MainActor
+    func testEngineConfigurationChangeRecoversWhenEngineStoppedUnexpectedly() async {
+        let iface = AudioDevice(deviceID: 10, name: "Scarlett", uid: "scarlett-uid", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [iface], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        let defaults = makeIsolatedDefaults()
+        let manager = AudioEngineManager(hardware: hardware, backend: backend, microphonePermission: MockMicrophonePermission(), userDefaults: defaults, stateDirectoryURL: makeStateDirectory())
+
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+        XCTAssertTrue(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 1)
+
+        // Simulate external sample-rate/buffer change stopping the underlying engine while device stays connected.
+        backend.setSimulatedEngineRunning(false)
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: nil)
+
+        await waitUntil { backend.configureCount >= 2 && manager.isRunning }
+        XCTAssertEqual(backend.configureCount, 2)
+        XCTAssertTrue(manager.isRunning)
+
+        // Now simulate device disconnect: must stop safely instead of restarting.
+        let countBeforeDisconnect = backend.configureCount
+        backend.setSimulatedEngineRunning(false)
+        hardware.simulateDeviceListChange([])
+
+        await waitUntil { manager.engineState.isError && !backend.isRunning }
+        XCTAssertTrue(manager.engineState.isError)
+        XCTAssertEqual(backend.configureCount, countBeforeDisconnect)
+        XCTAssertNil(manager.activeTransportMode)
     }
 
     // MARK: - Opt-in Real Hardware Tests

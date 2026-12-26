@@ -5,6 +5,16 @@ All notable changes to Pluck are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Direct single-device duplex mode**: automatically bypasses `AudioInputCapturer` and the 512-frame `AudioRingBuffer` (~10.7 ms at 48 kHz) whenever input and output share the same non-multi-output device and sample rate, using a zero-latency in-process `InputChannelSelectAudioUnit` (supporting 1–N discrete channels with inline RMS/peak input metering) and automatic fallback to the ring buffer if duplex setup fails.
+- **`Direct` / `Buffered` audio-path badge** next to `BUFFER` with hover tooltips, accurate fractional sample-rate formatting (e.g. `44.1 kHz`), and active path reporting in Audio Diagnostics.
+
+### Fixed
+- Changing buffer size while running now reconfigures cleanly and updates the estimated round-trip latency readout.
+- Recovers automatically when `AVAudioEngineConfigurationChange` stops the audio engine while selected devices remain connected, while preserving disconnect safety stops.
+
 ## [1.2] - 2026-12-23
 
 ### Added

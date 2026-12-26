@@ -284,18 +284,41 @@ struct ContentView: View {
                     .frame(height: 1)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Text("BUFFER")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
 
+                        if let mode = manager.activeTransportMode {
+                            Text(mode.badgeText)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(mode.isDirect ? .green : .secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Capsule()
+                                        .fill(mode.isDirect ? Color.green.opacity(0.14) : Color.secondary.opacity(0.14))
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(mode.isDirect ? Color.green.opacity(0.32) : Color.secondary.opacity(0.25), lineWidth: 0.5)
+                                )
+                                .lineLimit(1)
+                                .accessibilityLabel("Audio Path: \(mode.badgeText)")
+                                .help(mode.diagnosticsText)
+                        }
+
                         Spacer(minLength: 4)
 
                         if let latencyMs = manager.estimatedRoundTripLatencyMs {
-                            let sampleRateKhz = Int((manager.selectedOutputDevice?.sampleRate ?? 48000) / 1000)
-                            Text(String(format: "%.1f ms · %d kHz", latencyMs, sampleRateKhz))
+                            let sampleRate = manager.activeSampleRate ?? manager.selectedOutputDevice?.sampleRate ?? 48000
+                            let sampleRateText = Self.formatSampleRateKHz(sampleRate)
+                            let pluginMs = manager.pluginLatencyMs ?? 0.0
+                            Text(String(format: "%.1f ms · %@ kHz", latencyMs, sampleRateText))
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .help(String(format: "Estimated round-trip latency: %.2f ms (plugin: %.2f ms)", latencyMs, pluginMs))
                         }
                     }
 
@@ -342,6 +365,14 @@ struct ContentView: View {
         .fixedSize(horizontal: true, vertical: false)
         .background(Color(NSColor.windowBackgroundColor))
         .layoutPriority(1)
+    }
+
+    private static func formatSampleRateKHz(_ sampleRateHz: Double) -> String {
+        let khz = sampleRateHz / 1000.0
+        if abs(khz.rounded() - khz) < 0.05 {
+            return String(format: "%.0f", khz.rounded())
+        }
+        return String(format: "%.1f", khz)
     }
 
     private var engineButtonBackground: Color {
