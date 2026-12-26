@@ -5,9 +5,14 @@
 Every new feature, user-facing behavior change, option/shortcut change, or bug fix must update all applicable docs in the same change before completion:
 
 1. `CHANGELOG.md` — add an entry under `## [Unreleased]` (`### Added`, `### Changed`, or `### Fixed`).
-2. `site/docs/index.html` — update the relevant documentation section(s) **and** add or update the entry in `#changelog` at the bottom of the page.
+2. `site/docs/index.html` — update the relevant documentation section(s). Leave `#changelog` for released versions only.
 3. `site/index.html` — update when headline features, requirements, or screenshots change.
 4. `README.md` — update when user-facing features, keyboard shortcuts, or build commands change.
+
+## Cutting a release
+
+1. Promote `## [Unreleased]` in `CHANGELOG.md` to the new version and release date.
+2. Add that released version to `#changelog` at the bottom of `site/docs/index.html` (released versions only — omit `Unreleased`).
 
 ## Project guardrails
 

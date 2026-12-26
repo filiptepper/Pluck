@@ -54,7 +54,7 @@
       <div class="container">
         <h1 class="docs-title">Documentation</h1>
         <p class="docs-subtitle">Everything about configuring Pluck: plugins, low-latency routing, MIDI foot controllers, startup automation, keyboard shortcuts, and troubleshooting.</p>
-        <p class="docs-meta">Covers Pluck 1.2 &amp; upcoming unreleased features · macOS 12.0+ (Apple Silicon &amp; Intel)</p>
+        <p class="docs-meta">macOS 12.0+ (Apple Silicon &amp; Intel)</p>
       </div>
     </section>
 
@@ -310,19 +310,7 @@
 
         <section id="changelog" class="docs-section">
           <h2>Changelog</h2>
-          <p>Summary of notable changes across releases, kept in sync with the repository's changelog.</p>
-
-          <div class="docs-changelog-entry">
-            <div class="docs-changelog-heading">
-              <h3>Unreleased</h3>
-              <span class="docs-changelog-date">On <code>main</code></span>
-            </div>
-            <ul>
-              <li><strong>Startup settings</strong> (<kbd>⌘</kbd> <kbd>,</kbd>): added independent <strong>Open in Full Screen</strong> and <strong>Auto-Start Engine</strong> toggles with saved-device waiting, feedback-risk skipping, plugin-switch stay-stopped, and diagnostics reporting.</li>
-              <li><strong>Direct single-device duplex mode</strong>: automatically bypasses the ring buffer (~10.7 ms lower latency at 48 kHz) when IN and OUT share the same device and sample rate, with a <span class="docs-badge docs-badge-direct">Direct</span> / <span class="docs-badge docs-badge-buffered">Buffered</span> badge and automatic fallback.</li>
-              <li><strong>Live buffer &amp; recovery fixes</strong>: buffer-size changes while running now reconfigure cleanly and update latency; unexpected <code>AVAudioEngineConfigurationChange</code> stops recover automatically when devices stay connected.</li>
-            </ul>
-          </div>
+          <p>Summary of notable changes across released versions.</p>
 
           <div class="docs-changelog-entry">
             <div class="docs-changelog-heading">
