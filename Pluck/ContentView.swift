@@ -8,7 +8,7 @@ struct ContentView: View {
     static let sidebarCollapsedKey = "pluck.isSidebarCollapsed"
 
     /// Width of the sidebar, including its padding.
-    private static let sidebarWidth: CGFloat = 290
+    private static let sidebarWidth: CGFloat = 256
 
     @ObservedObject var manager: AudioEngineManager
 
@@ -16,12 +16,6 @@ struct ContentView: View {
     /// Persisted so it survives relaunch.
     @AppStorage(ContentView.sidebarCollapsedKey) private var isSidebarCollapsed = false
     @State private var isMIDIMonitorPresented = false
-
-    private var bufferSizeOptions: [UInt32] {
-        var sizes = Set(AudioEngineManager.availableBufferSizes)
-        sizes.insert(manager.selectedBufferSize)
-        return sizes.sorted()
-    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -74,48 +68,13 @@ struct ContentView: View {
         isSidebarCollapsed ? editorMinSize.width : editorMinSize.width + Self.sidebarWidth + 1
     }
 
-    /// Left-hand controls: scrolls when it doesn't fit; PANIC stays pinned below it.
+    /// Compact Studio Channel Strip sidebar: live transport, meters, and MIDI on top,
+    /// with quiet Audio routing and Buffer controls below.
     private var sidebar: some View {
-        VStack(spacing: 0) {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Mic Permission Warning
-                    if manager.micPermissionDenied {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Microphone Access Required", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.orange)
-                            Button("Open Privacy Settings") {
-                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            }
-                            .font(.caption2)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(Color.orange.opacity(0.15))
-                        .cornerRadius(6)
-                    }
-
-                    // Acoustic Feedback Warning
-                    if manager.hasAcousticFeedbackRisk {
-                        HStack(alignment: .center, spacing: 8) {
-                            Image(systemName: "speaker.wave.3.fill")
-                                .foregroundColor(.yellow)
-                                .font(.caption)
-                            Text("Built-in Mic & Speakers selected — use headphones to avoid feedback.")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(8)
-                        .background(Color.yellow.opacity(0.12))
-                        .cornerRadius(6)
-                    }
-
-                    // Engine Switcher
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 10) {
+                // 3-Button Studio Transport Bar: Engine Toggle + Bypass + Mute (Panic)
+                HStack(spacing: 6) {
                     Button(action: {
                         if manager.isRunning {
                             manager.stopEngine()
@@ -123,164 +82,284 @@ struct ContentView: View {
                             manager.startEngine()
                         }
                     }) {
-                        HStack {
+                        HStack(spacing: 5) {
                             Image(systemName: manager.isRunning ? "stop.fill" : "play.fill")
-                            Text(manager.isRunning ? "Stop Engine" : (manager.engineState == .starting ? "Starting..." : "Start Engine"))
-                                .font(.system(.body, design: .default).weight(.semibold))
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(manager.isRunning ? "Running" : (manager.engineState == .starting ? "Starting…" : "Start"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(manager.isRunning ? Color.red.opacity(0.85) : (manager.isBusy ? Color.gray.opacity(0.5) : Color.green.opacity(0.85)))
-                        .foregroundColor(.white)
-                        .cornerRadius(8)
+                        .frame(height: 28)
+                        .background(engineButtonBackground)
+                        .foregroundColor(engineButtonForeground)
+                        .cornerRadius(6)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(engineButtonBorder, lineWidth: 1)
+                        )
                     }
                     .buttonStyle(PlainButtonStyle())
                     .disabled(manager.isBusy || !manager.hasAnySupportedPlugin)
                     // ⌃Space lives in the Engine menu so it still works while the sidebar is collapsed.
+                    .help(manager.isRunning ? "Stop audio engine (⌃Space)" : "Start audio engine (⌃Space)")
                     .accessibilityLabel(manager.isRunning ? "Stop Audio Engine" : "Start Audio Engine")
                     .accessibilityHint("Press Ctrl+Space to toggle audio engine")
 
+                    Button(action: {
+                        manager.isBypassed.toggle()
+                    }) {
+                        Text("Bypass")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                            .background(manager.isBypassed ? Color.orange.opacity(0.18) : Color.primary.opacity(0.06))
+                            .foregroundColor(manager.isBypassed ? .orange : .primary)
+                            .cornerRadius(6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(manager.isBypassed ? Color.orange.opacity(0.45) : Color.primary.opacity(0.14), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("Bypass plugin processing")
+                    .accessibilityLabel("Bypass Plugin")
+                    .accessibilityValue(manager.isBypassed ? "On" : "Off")
+
+                    Button(action: {
+                        manager.stopEngine()
+                    }) {
+                        Text("Mute")
+                            .font(.system(size: 11, weight: .bold))
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                            .background(Color.red.opacity(0.14))
+                            .foregroundColor(.red)
+                            .cornerRadius(6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(Color.red.opacity(0.35), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    // ⌘. lives in the Engine menu so it still works while the sidebar is collapsed.
+                    .help("Stop the engine and mute all audio (⌘.)")
+                    .accessibilityLabel("Panic: Immediately Stop Engine and Mute All Audio")
+                }
+
+                // Conditional Banners & Status (hidden when running cleanly)
+                if manager.micPermissionDenied {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("Microphone Access Required", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.orange)
+                        Button("Open Privacy Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .font(.caption2)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(7)
+                    .background(Color.orange.opacity(0.15))
+                    .cornerRadius(6)
+                }
+
+                if manager.hasAcousticFeedbackRisk {
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: "speaker.wave.3.fill")
+                            .foregroundColor(.orange)
+                            .font(.caption2)
+                        Text("Feedback risk — use headphones.")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.orange.opacity(0.12))
+                    .cornerRadius(6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(Color.orange.opacity(0.3), lineWidth: 1)
+                    )
+                }
+
+                if manager.engineState != .running {
+                    let isError = manager.engineState.isError
                     Text(manager.statusMessage)
                         .font(.caption2)
-                        .foregroundColor(manager.engineState.isError ? .red : .secondary)
-                        .italic()
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .multilineTextAlignment(.center)
+                        .foregroundColor(isError ? .red : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(isError ? Color.red.opacity(0.12) : Color.primary.opacity(0.05))
+                        .cornerRadius(6)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(isError ? Color.red.opacity(0.30) : Color.primary.opacity(0.08), lineWidth: 1)
+                        )
+                }
 
-                    Divider()
+                // Isolated 30 Hz Studio VU Meters
+                LevelMeterView(model: manager.meterModel)
 
-                    // Device Selection
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("AUDIO ROUTING")
-                            .font(.caption.weight(.bold))
+                // Compact 1-Row MIDI Selector & Activity Pill
+                MIDIControlView(
+                    midiManager: manager.midiManager,
+                    isEngineRunning: manager.isRunning,
+                    canStartEngine: !manager.isBusy && manager.hasAnySupportedPlugin,
+                    onStartEngine: { manager.startEngine() },
+                    isMonitorPresented: $isMIDIMonitorPresented
+                )
+
+                // Audio Routing Section
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("AUDIO")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+
+                    HStack(spacing: 6) {
+                        Text("IN")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
                             .foregroundColor(.secondary)
+                            .frame(width: 24, alignment: .leading)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Input Device")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            Picker("", selection: $manager.selectedInputDevice) {
-                                Text("None").tag(nil as AudioDevice?)
-                                ForEach(manager.availableDevices.filter { $0.inputChannels > 0 }, id: \.self) { dev in
-                                    Text(dev.name).tag(dev as AudioDevice?)
-                                }
+                        Picker("", selection: $manager.selectedInputDevice) {
+                            Text("None").tag(nil as AudioDevice?)
+                            ForEach(manager.availableDevices.filter { $0.inputChannels > 0 }, id: \.self) { dev in
+                                Text(dev.name).tag(dev as AudioDevice?)
                             }
-                            .labelsHidden()
                         }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("Input Device")
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Input Channel")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            Picker("", selection: $manager.selectedInputChannel) {
-                                if let channels = manager.selectedInputDevice?.inputChannels, channels > 0 {
-                                    ForEach(0..<channels, id: \.self) { ch in
-                                        Text("Channel \(ch + 1)").tag(ch)
-                                    }
-                                } else {
-                                    Text("No channels").tag(0)
+                        Picker("", selection: $manager.selectedInputChannel) {
+                            if let channels = manager.selectedInputDevice?.inputChannels, channels > 0 {
+                                ForEach(0..<channels, id: \.self) { ch in
+                                    Text("#\(ch + 1)").tag(ch)
                                 }
+                            } else {
+                                Text("—").tag(0)
                             }
-                            .labelsHidden()
                         }
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Output Device")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            Picker("", selection: $manager.selectedOutputDevice) {
-                                Text("None").tag(nil as AudioDevice?)
-                                ForEach(manager.availableDevices.filter { $0.outputChannels > 0 }, id: \.self) { dev in
-                                    Text(dev.name).tag(dev as AudioDevice?)
-                                }
-                            }
-                            .labelsHidden()
-                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 52)
+                        .accessibilityLabel("Input Channel")
+                        .help("Input Channel")
                     }
 
-                    Divider()
+                    HStack(spacing: 6) {
+                        Text("OUT")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, alignment: .leading)
 
-                    // MIDI Input & Monitor
-                    MIDIControlView(
-                        midiManager: manager.midiManager,
-                        isEngineRunning: manager.isRunning,
-                        canStartEngine: !manager.isBusy && manager.hasAnySupportedPlugin,
-                        onStartEngine: { manager.startEngine() },
-                        isMonitorPresented: $isMIDIMonitorPresented
-                    )
+                        Picker("", selection: $manager.selectedOutputDevice) {
+                            Text("None").tag(nil as AudioDevice?)
+                            ForEach(manager.availableDevices.filter { $0.outputChannels > 0 }, id: \.self) { dev in
+                                Text(dev.name).tag(dev as AudioDevice?)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("Output Device")
+                    }
+                }
 
-                    Divider()
+                // Buffer Size / Latency Section
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
 
-                    // Settings (Buffer / Latency)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("PERFORMANCE")
-                            .font(.caption.weight(.bold))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 4) {
+                        Text("BUFFER")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(.secondary)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Buffer Size (Latency)")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                            Picker("", selection: $manager.selectedBufferSize) {
-                                ForEach(bufferSizeOptions, id: \.self) { size in
-                                    if AudioEngineManager.availableBufferSizes.contains(size) {
-                                        Text("\(size) Samples").tag(size)
-                                    } else {
-                                        Text("\(size) Samples (Hardware)").tag(size)
-                                    }
-                                }
-                            }
-                            .labelsHidden()
-                        }
+                        Spacer(minLength: 4)
 
                         if let latencyMs = manager.estimatedRoundTripLatencyMs {
                             let sampleRateKhz = Int((manager.selectedOutputDevice?.sampleRate ?? 48000) / 1000)
-                            Text(String(format: "Est. Round-Trip: %.1f ms (%d kHz)", latencyMs, sampleRateKhz))
-                                .font(.system(.caption2, design: .monospaced))
+                            Text(String(format: "%.1f ms · %d kHz", latencyMs, sampleRateKhz))
+                                .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundColor(.secondary)
                         }
-
-                        Toggle("Bypass Plugin", isOn: $manager.isBypassed)
-                            .toggleStyle(CheckboxToggleStyle())
-                            .font(.body)
                     }
 
-                    Divider()
-
-                    // Isolated 30 Hz VU Meters
-                    LevelMeterView(model: manager.meterModel)
-                }
-                .frame(width: 250)
-                .padding(20)
-            }
-            // Keep scrolled content from drawing up under the window's title bar.
-            .clipped()
-
-            Divider()
-
-            // Panic / Mute button, outside the scroll view so it is always reachable
-            Button(action: {
-                manager.stopEngine()
-            }) {
-                Text("PANIC (MUTE ALL)")
-                    .font(.caption.weight(.bold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(Color.red)
-                    .foregroundColor(.white)
+                    HStack(spacing: 2) {
+                        ForEach(AudioEngineManager.availableBufferSizes, id: \.self) { size in
+                            let isSelected = manager.selectedBufferSize == size
+                            Button(action: {
+                                manager.selectedBufferSize = size
+                            }) {
+                                Text("\(size)")
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular, design: .monospaced))
+                                    .foregroundColor(isSelected ? .white : .secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 3)
+                                    .background(isSelected ? Color.accentColor : Color.clear)
+                                    .cornerRadius(4)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                            .accessibilityLabel("\(size) Samples Buffer Size")
+                        }
+                    }
+                    .padding(2)
+                    .background(Color(NSColor.controlBackgroundColor).opacity(0.75))
                     .cornerRadius(6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                    )
+
+                    if !AudioEngineManager.availableBufferSizes.contains(manager.selectedBufferSize) {
+                        Text("Hardware buffer: \(manager.selectedBufferSize) samples")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+                }
             }
-            .buttonStyle(PlainButtonStyle())
-            // ⌘. lives in the Engine menu so it still works while the sidebar is collapsed.
-            .help("Stop the engine and mute all audio (⌘.)")
-            .accessibilityLabel("Panic: Immediately Stop Engine and Mute All Audio")
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .frame(width: Self.sidebarWidth - 24)
+            .padding(12)
         }
+        // Keep scrolled content from drawing up under the window's title bar.
+        .clipped()
         .frame(width: Self.sidebarWidth)
         .fixedSize(horizontal: true, vertical: false)
         .background(Color(NSColor.windowBackgroundColor))
         .layoutPriority(1)
+    }
+
+    private var engineButtonBackground: Color {
+        if manager.isRunning { return Color.green.opacity(0.15) }
+        if manager.isBusy || !manager.hasAnySupportedPlugin { return Color.secondary.opacity(0.15) }
+        return Color.accentColor
+    }
+
+    private var engineButtonForeground: Color {
+        if manager.isRunning { return .green }
+        if manager.isBusy || !manager.hasAnySupportedPlugin { return .secondary }
+        return .white
+    }
+
+    private var engineButtonBorder: Color {
+        if manager.isRunning { return Color.green.opacity(0.4) }
+        if manager.isBusy || !manager.hasAnySupportedPlugin { return Color.clear }
+        return Color.accentColor
     }
 
     /// The hosted plugin's editor, or a placeholder while it loads or when it is unavailable.

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Compact 2-row MIDI section for Pluck's sidebar, keeping the default 760 pt window scroll-free.
+/// Compact single-row MIDI input selector and activity monitor pill for Pluck's sidebar.
 struct MIDIControlView: View {
     @ObservedObject var midiManager: MIDIManager
     let isEngineRunning: Bool
@@ -24,25 +24,10 @@ struct MIDIControlView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text("MIDI")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(.secondary)
-
-                Spacer(minLength: 4)
-
-                MIDIActivityPillView(
-                    activity: midiManager.activityModel,
-                    isMuted: midiManager.selection == .off,
-                    isEngineRunning: isEngineRunning,
-                    onTap: { isMonitorPresented.toggle() }
-                )
-            }
-
+        HStack(spacing: 6) {
             Picker("", selection: $midiManager.selection) {
-                Text("All Devices").tag(MIDISelection.allDevices)
-                Text("Pluck (Virtual)").tag(MIDISelection.virtualPort)
+                Text("MIDI: All Devices").tag(MIDISelection.allDevices)
+                Text("MIDI: Pluck (Virtual)").tag(MIDISelection.virtualPort)
                 if !midiManager.availableSources.isEmpty {
                     Divider()
                     ForEach(midiManager.availableSources) { source in
@@ -56,11 +41,21 @@ struct MIDIControlView: View {
                         .tag(MIDISelection.device(uniqueID: disconnected.uniqueID, name: disconnected.name))
                 }
                 Divider()
-                Text("Off").tag(MIDISelection.off)
+                Text("MIDI: Off").tag(MIDISelection.off)
             }
             .labelsHidden()
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
             .accessibilityLabel("MIDI Input Source")
             .help(selectionHelp)
+
+            MIDIActivityPillView(
+                activity: midiManager.activityModel,
+                isMuted: midiManager.selection == .off,
+                isEngineRunning: isEngineRunning,
+                onTap: { isMonitorPresented.toggle() }
+            )
+            .fixedSize(horizontal: true, vertical: false)
         }
         .popover(isPresented: $isMonitorPresented, arrowEdge: .trailing) {
             MIDIMonitorPopover(
@@ -135,13 +130,14 @@ private struct MIDIActivityPillView: View {
                     .foregroundColor(isMuted ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: 96, alignment: .leading)
 
                 Image(systemName: "arrow.up.right.square")
                     .font(.system(size: 9))
                     .foregroundColor(.secondary)
             }
             .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .frame(height: 20)
             .background(Color.secondary.opacity(0.12))
             .cornerRadius(4)
         }

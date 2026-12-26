@@ -108,7 +108,7 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
     private let minimumEditorSize: CGSize
     private let sidebarWidth: CGFloat
 
-    public init(audioUnit: AVAudioUnit?, minimumEditorSize: CGSize = .zero, sidebarWidth: CGFloat = 291) {
+    public init(audioUnit: AVAudioUnit?, minimumEditorSize: CGSize = .zero, sidebarWidth: CGFloat = 257) {
         self.audioUnit = audioUnit
         self.minimumEditorSize = minimumEditorSize
         self.sidebarWidth = sidebarWidth

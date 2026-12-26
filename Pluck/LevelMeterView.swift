@@ -54,31 +54,118 @@ public final class AudioMeterModel: ObservableObject {
     }
 }
 
-/// Logarithmic dBFS audio level meter with a click-to-clear clip indicator.
+/// Compact studio dBFS audio level meter box with click-to-clear clip indicators.
 struct LevelMeterView: View {
     @ObservedObject var model: AudioMeterModel
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("AUDIO LEVELS")
-                .font(.caption.weight(.bold))
-                .foregroundColor(.secondary)
+    private static let inputGradient = Gradient(stops: [
+        .init(color: .green, location: 0.0),
+        .init(color: Color(red: 0.52, green: 0.80, blue: 0.09), location: 0.72),
+        .init(color: .yellow, location: 0.88),
+        .init(color: .red, location: 1.0)
+    ])
 
-            LevelMeterRow(
-                label: "Input",
+    private static let outputGradient = Gradient(stops: [
+        .init(color: .blue, location: 0.0),
+        .init(color: .cyan, location: 0.72),
+        .init(color: .yellow, location: 0.88),
+        .init(color: .red, location: 1.0)
+    ])
+
+    var body: some View {
+        VStack(spacing: 6) {
+            CompactLevelMeterRow(
+                label: "IN",
                 db: model.inputDB,
                 clipped: model.inputClipped,
-                tint: .green,
+                gradient: Self.inputGradient,
                 onClearClip: { model.clearInputClip() }
             )
 
-            LevelMeterRow(
-                label: "Output",
+            CompactLevelMeterRow(
+                label: "OUT",
                 db: model.outputDB,
                 clipped: model.outputClipped,
-                tint: .blue,
+                gradient: Self.outputGradient,
                 onClearClip: { model.clearOutputClip() }
             )
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.75))
+        .cornerRadius(6)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+        )
+    }
+}
+
+/// Single-line studio dBFS bar + numeric readout / click-to-clear CLIP badge for the sidebar.
+private struct CompactLevelMeterRow: View {
+    let label: String
+    let db: Float
+    let clipped: Bool
+    let gradient: Gradient
+    let onClearClip: () -> Void
+
+    var body: some View {
+        let normalized = CGFloat(max(0.0, min(1.0, (db + 60.0) / 60.0)))
+
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundColor(.secondary)
+                .frame(width: 24, alignment: .leading)
+
+            GeometryReader { geo in
+                let barWidth = max(0, geo.size.width * normalized)
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.primary.opacity(0.12))
+
+                    if clipped {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color.red)
+                            .frame(width: barWidth)
+                    } else {
+                        LinearGradient(gradient: gradient, startPoint: .leading, endPoint: .trailing)
+                            .mask(
+                                HStack(spacing: 0) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .frame(width: barWidth)
+                                    Spacer(minLength: 0)
+                                }
+                            )
+                    }
+                }
+            }
+            .frame(height: 7)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(label) Audio Level")
+            .accessibilityValue(String(format: "%.1f dB", db))
+
+            Group {
+                if clipped {
+                    Button(action: onClearClip) {
+                        Text("CLIP")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.red)
+                            .foregroundColor(.white)
+                            .cornerRadius(3)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("Click to clear clip indicator")
+                } else {
+                    Text(String(format: "%.1f", db))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: 40, alignment: .trailing)
         }
     }
 }
