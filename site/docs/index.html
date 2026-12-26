@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — Pluck</title>
+  <meta name="description" content="Complete guide to Pluck: setup, Line 6 Helix Native and Helix Stadium Native switching, direct and buffered audio routing, MIDI & Bluetooth MIDI, startup full-screen workflows, shortcuts, safety, and changelog.">
+
+  <!-- TODO: Replace YOUR-DOMAIN.com once custom domain is connected -->
+  <link rel="canonical" href="https://YOUR-DOMAIN.com/docs/">
+
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Pluck">
+  <meta property="og:title" content="Pluck Documentation">
+  <meta property="og:description" content="Options, workflows, audio routing, MIDI control, startup automation, troubleshooting, and changelog for Pluck on macOS.">
+  <meta property="og:url" content="https://YOUR-DOMAIN.com/docs/">
+  <meta property="og:image" content="https://YOUR-DOMAIN.com/assets/og-image.png">
+
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="../assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="../">
+        <img class="brand-icon" src="../assets/app-icon.png" width="28" height="28" alt="">
+        <span>Pluck</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="../#features">Features</a>
+        <a href="../#screenshots">Screenshots</a>
+        <a href="../#install">Install</a>
+        <a href="./" aria-current="page">Docs</a>
+        <a href="https://github.com/filiptepper/Pluck" rel="noopener noreferrer">GitHub</a>
+        <a href="https://ko-fi.com/filiptepper" rel="noopener noreferrer">Donate</a>
+      </nav>
+    </div>
+  </header>
+
+  <aside id="donate" class="donate-banner" aria-label="Support Pluck">
+    <div class="container donate-inner">
+      <span>Pluck is free and open source. Enjoying it?</span>
+      <a class="donate-link" href="https://ko-fi.com/filiptepper" rel="noopener noreferrer">Donate →</a>
+    </div>
+  </aside>
+
+  <main id="main">
+    <section class="docs-hero">
+      <div class="container">
+        <h1 class="docs-title">Documentation</h1>
+        <p class="docs-subtitle">Everything about configuring Pluck: plugins, low-latency routing, MIDI foot controllers, startup automation, keyboard shortcuts, and troubleshooting.</p>
+        <p class="docs-meta">Covers Pluck 1.2 &amp; upcoming unreleased features · macOS 12.0+ (Apple Silicon &amp; Intel)</p>
+      </div>
+    </section>
+
+    <div class="container docs-layout">
+      <nav class="docs-toc" aria-label="On this page">
+        <p class="docs-toc-title">On this page</p>
+        <ul class="docs-toc-list">
+          <li><a href="#getting-started">Getting Started &amp; Plugins</a></li>
+          <li><a href="#audio-routing">Audio Routing, Latency &amp; Gain</a></li>
+          <li><a href="#midi">MIDI &amp; Bluetooth MIDI</a></li>
+          <li><a href="#startup-workflows">Startup, Full Screen &amp; Workflows</a></li>
+          <li><a href="#safety-troubleshooting">Safety, Behavior &amp; Troubleshooting</a></li>
+          <li><a href="#changelog">Changelog</a></li>
+        </ul>
+      </nav>
+
+      <article class="docs-content">
+        <section id="getting-started" class="docs-section">
+          <h2>Getting Started &amp; Plugins</h2>
+          <p>Pluck is a lightweight standalone macOS host for <strong>Line 6 Helix Native</strong> and <strong>Line 6 Helix Stadium Native</strong> Audio Unit (<code>.component</code>) plugins. It connects your guitar interface directly to your headphones, monitors, or Multi-Output device without opening a DAW.</p>
+
+          <h3>Requirements &amp; Installation</h3>
+          <ul>
+            <li><strong>macOS 12.0 Monterey or later</strong> (Universal binary for Apple Silicon and Intel Macs).</li>
+            <li><strong>Line 6 Audio Unit plugin</strong>: Helix Native (<code>aumf/6HPA/LSIX</code>) and/or Helix Stadium Native (<code>aumf/6C63/LSIX</code>).</li>
+            <li><strong>Audio hardware</strong>: any CoreAudio-compatible interface and output device.</li>
+            <li>Download the latest disk image from <a href="https://github.com/filiptepper/Pluck/releases/latest" data-download-link>GitHub Releases</a><span class="inline-version" data-release-version hidden></span>, drag <code>Pluck.app</code> into <code>/Applications</code>, and grant <strong>Microphone</strong> access when prompted. macOS requires this permission to read inputs from external audio interfaces as well as built-in microphones.</li>
+          </ul>
+
+          <h3>Switching Between Helix Native &amp; Helix Stadium Native</h3>
+          <p>When both plugins are installed, Pluck shows a flat switcher in the title bar and enables shortcuts in the <strong>Plugin</strong> menu: <kbd>⌘</kbd> <kbd>1</kbd> for Helix Native and <kbd>⌘</kbd> <kbd>2</kbd> for Helix Stadium Native. When only one plugin is installed, the switcher is hidden and the active plugin appears in the window title.</p>
+          <p>Pluck hosts Audio Units in-process so the plugin editor resizes smoothly alongside the sidebar slide. Because Helix Native and Helix Stadium Native share Objective-C class names, only one plugin can occupy a process at a time—switching to the other plugin saves your preset, stops audio, and relaunches Pluck cleanly in about 2 seconds.</p>
+
+          <h3>Preset Persistence &amp; Missing Plugins</h3>
+          <ul>
+            <li><strong>Independent state files</strong>: presets are stored separately in <code>~/Library/Application Support/Pluck/</code> as <code>preset-helix-native.plist</code> and <code>preset-helix-stadium.plist</code> (legacy <code>preset.plist</code> files migrate automatically to Helix Native).</li>
+            <li><strong>Automatic saves</strong>: Pluck saves plugin state whenever you stop the engine, switch plugins, leave the app, update, or quit.</li>
+            <li><strong>Rescan &amp; fallback</strong>: use <strong>Plugin → Rescan Plugins</strong> after installing or removing a plugin. Pluck verifies Audio Unit bundles and executables on disk; if a deleted plugin remains in macOS's Audio Unit cache or fails to load, Pluck falls back to the remaining installed plugin and offers <strong>Retry</strong> or <strong>Open &lt;Other Plugin&gt;</strong> on error screens.</li>
+          </ul>
+        </section>
+
+        <section id="audio-routing" class="docs-section">
+          <h2>Audio Routing, Latency &amp; Gain</h2>
+          <p>The sidebar's <strong>AUDIO</strong> section decouples input and output devices so you never need to build a manual Aggregate Device in Audio MIDI Setup.</p>
+
+          <h3>Input &amp; Output Selection</h3>
+          <ul>
+            <li><strong>IN</strong>: pick any input-capable CoreAudio device and choose the physical mono input channel (<code>#1</code>, <code>#2</code>, … up to the device's channel count). Pluck remembers your selections and clamps the channel if you switch to a device with fewer inputs.</li>
+            <li><strong>OUT</strong>: pick any output device, including macOS <strong>Multi-Output Devices</strong> (for sending audio to two interfaces or headphones simultaneously). Multi-channel outputs automatically mirror the stereo signal to outputs 1–2 of each sub-device.</li>
+          </ul>
+
+          <h3>Direct vs Buffered Audio Path</h3>
+          <p>Next to the <strong>BUFFER</strong> label, a badge shows which audio path is active. Hover the badge for diagnostic details.</p>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>Path</th>
+                  <th>When Used</th>
+                  <th>How It Works</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="docs-badge docs-badge-direct">Direct</span></td>
+                  <td>Input and output share the same non-multi-output device at a matching sample rate.</td>
+                  <td>Runs full duplex inside one <code>AVAudioEngine</code> IO cycle using a zero-latency <code>InputChannelSelectAudioUnit</code>. Bypasses the ring buffer completely (~10.7 ms lower latency at 48 kHz).</td>
+                </tr>
+                <tr>
+                  <td><span class="docs-badge docs-badge-buffered">Buffered</span></td>
+                  <td>Separate IN and OUT devices, Multi-Output devices, mismatched sample rates, or automatic fallback if direct duplex fails.</td>
+                  <td>Uses a dedicated CoreAudio AUHAL input capturer feeding a lock-free atomic SPSC ring buffer with adaptive clock-drift protection between independent clocks.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>Buffer Size &amp; Latency</h3>
+          <p>Select <strong>32</strong>, <strong>64</strong>, <strong>128</strong>, <strong>256</strong>, or <strong>512</strong> samples in the <strong>BUFFER</strong> selector. Pluck requests that buffer size on your hardware, reads back the actual hardware-clamped value (and displays it if the device enforces a different size), and reconfigures live when changed while running. The readout shows estimated round-trip latency in milliseconds alongside the active sample rate (including fractional rates like <code>44.1 kHz</code>) and any DSP latency reported by the plugin.</p>
+
+          <h3>Post-Plugin Output Gain</h3>
+          <p>Click the speaker button in the title bar to adjust post-plugin linear output gain from <code>-∞</code> (mute) to <code>+12 dB</code>. Gain uses a zero-latency ramped Audio Unit with 5 ms per-sample exponential smoothing to prevent zipper noise. The popover shows a live post-gain output meter, highlights boost levels in orange, includes a <strong>0 dB</strong> reset button, and remembers your last non-muted level across launches.</p>
+
+          <h3>Transport, Metering, Bypass &amp; Panic Mute</h3>
+          <ul>
+            <li><strong>Start / Running</strong> (<kbd>⌃</kbd> <kbd>Space</kbd>): toggles the audio engine from the sidebar, title bar, or <strong>Engine</strong> menu.</li>
+            <li><strong>VU Meters</strong>: 30 Hz thread-safe input and output meters with RMS/peak readout.</li>
+            <li><strong>Bypass</strong>: bypasses plugin DSP processing so your dry signal passes through. MIDI forwarding stays active while bypassed so you can queue preset or snapshot changes silently.</li>
+            <li><strong>Mute / Panic</strong> (<kbd>⌘</kbd> <kbd>.</kbd>): immediately stops the audio engine and mutes all output.</li>
+          </ul>
+        </section>
+
+        <section id="midi" class="docs-section">
+          <h2>MIDI &amp; Bluetooth MIDI</h2>
+          <p>Pluck forwards MIDI 1.0 Channel Voice messages directly to Helix Native and Helix Stadium Native with real-time delivery. Plug in a USB or 5-pin MIDI foot controller and it works with zero setup.</p>
+
+          <h3>MIDI Source Picker</h3>
+          <ul>
+            <li><strong>All Devices</strong> <em>(default)</em>: listens to every connected hardware/Bluetooth CoreMIDI source plus the virtual <code>Pluck</code> port.</li>
+            <li><strong>Pluck (Virtual)</strong>: receives MIDI only from other macOS apps (DAWs, backing-track players, Stream Deck) sent to the <code>Pluck</code> destination—no macOS IAC Driver setup needed.</li>
+            <li><strong>Specific device</strong>: locks onto one CoreMIDI display name (for example, <code>Scarlett 4i4 USB Port 1</code>). If unplugged, it stays selected as <code>(Disconnected)</code> and reconnects automatically when plugged back in.</li>
+            <li><strong>Off</strong>: ignores all hardware and virtual MIDI inputs.</li>
+          </ul>
+
+          <h3>Bluetooth MIDI Pairing</h3>
+          <p>Open <strong>Engine → Bluetooth MIDI…</strong> (or click <strong>Bluetooth MIDI…</strong> inside the MIDI Monitor) to launch Apple's native wireless MIDI pairing window for pedals like the M-VAVE Chocolate, XSONIC Airstep, Hotone Ampero Control, or Boss EV-1-WL. macOS asks for Bluetooth permission only the first time you open this window.</p>
+
+          <h3>Activity LED &amp; MIDI Monitor</h3>
+          <p>Click the MIDI readout pill in the sidebar (or choose <strong>Engine → MIDI Monitor…</strong>) to inspect incoming messages:</p>
+          <ul>
+            <li><span class="docs-badge docs-badge-green">Green</span> blinks when a message is forwarded to the running audio engine.</li>
+            <li><span class="docs-badge docs-badge-amber">Amber</span> blinks when a message arrives while the engine is stopped. Start the engine so Helix accepts MIDI.</li>
+            <li><strong>Rolling log &amp; Test MIDI</strong>: shows the last 50 decoded events with Helix hints, <strong>Clear</strong> / <strong>Copy Log</strong> buttons, and a <strong>Test MIDI</strong> bar with <strong>Prev Snapshot</strong> (<code>CC 69 = 9</code>), <strong>Next Snapshot</strong> (<code>CC 69 = 8</code>), and custom Channel / CC / PC senders.</li>
+          </ul>
+
+          <h3>Helix MIDI Reference</h3>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>Message</th>
+                  <th>Action in Helix Native / Stadium Native</th>
+                  <th>Setup Needed</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="docs-mono">PC 0–127</td>
+                  <td>Switch presets within the active setlist.</td>
+                  <td>Works natively</td>
+                </tr>
+                <tr>
+                  <td class="docs-mono">CC 32 + PC</td>
+                  <td>Bank / Setlist Select (LSB) followed by Program Change.</td>
+                  <td>Works natively</td>
+                </tr>
+                <tr>
+                  <td class="docs-mono">CC 69 = 0–7</td>
+                  <td>Select Snapshots 1–8.</td>
+                  <td>Works natively</td>
+                </tr>
+                <tr>
+                  <td class="docs-mono">CC 69 = 8 / 9</td>
+                  <td>Next Snapshot / Previous Snapshot.</td>
+                  <td>Works natively</td>
+                </tr>
+                <tr>
+                  <td class="docs-mono">CC 1–3, 49–58, 64, 68</td>
+                  <td>Hardware EXP, Footswitches, Tap Tempo, and Tuner defaults.</td>
+                  <td>Map via Helix <strong>MIDI Learn</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>All 16 MIDI channels are forwarded untouched (Omni). Channels display as <code>1–16</code>. Unplugging a MIDI pedal never stops audio, and MIDI Clock (<code>0xF8</code>), Active Sensing (<code>0xFE</code>), and SysEx messages are filtered out so keep-alive traffic never floods the LED or monitor log.</p>
+        </section>
+
+        <section id="startup-workflows" class="docs-section">
+          <h2>Startup, Full Screen &amp; Workflows</h2>
+          <p>Open <strong>Pluck → Settings…</strong> (<kbd>⌘</kbd> <kbd>,</kbd>) to configure how Pluck launches. Both options are independent and off by default.</p>
+
+          <h3>Startup Options</h3>
+          <ul>
+            <li><strong>Open in Full Screen</strong>: enters native macOS full screen on launch (dedicated Space, hidden menu bar and Dock) while preserving the sidebar's last saved open or collapsed state.</li>
+            <li><strong>Auto-Start Engine</strong>: starts the audio engine automatically once the plugin finishes loading. Turning this on saves your current input and output devices if none were saved yet.</li>
+          </ul>
+
+          <h3>Auto-Start Behavior Rules</h3>
+          <ul>
+            <li><strong>Missing saved device</strong>: if a saved input or output device is not connected yet at launch, Pluck avoids starting on fallback devices, shows <em>“Waiting for saved audio device to connect…”</em>, and automatically selects the device, restores its saved input channel, and starts once it appears.</li>
+            <li><strong>Manual override</strong>: manually starting, stopping, or picking a device cancels the pending auto-start wait.</li>
+            <li><strong>Feedback safety</strong>: if the active routing uses the built-in microphone and built-in speakers, auto-start is skipped with a warning message.</li>
+            <li><strong>Plugin switches &amp; mid-session disconnects</strong>: auto-start stays off after a Helix Native ↔ Helix Stadium Native switch relaunch (deliberate resume), and applies to launch only—mid-session audio disconnects still require a manual restart.</li>
+          </ul>
+
+          <h3>Closed-Lid / Headless Rig Workflow</h3>
+          <ol>
+            <li>Plug in your guitar interface and select your <strong>IN</strong>, <strong>OUT</strong>, input channel, and buffer size in Pluck.</li>
+            <li>Open <strong>Pluck → Settings…</strong> (<kbd>⌘</kbd> <kbd>,</kbd>) and enable <strong>Open in Full Screen</strong> and <strong>Auto-Start Engine</strong>.</li>
+            <li>Right-click Pluck in the macOS Dock and choose <strong>Options → Open at Login</strong> (or add Pluck in <strong>System Settings → General → Login Items</strong>).</li>
+            <li>Optional: press <kbd>⌘</kbd> <kbd>B</kbd> to collapse the sidebar if you want the plugin editor to fill the whole screen on every launch.</li>
+          </ol>
+
+          <h3>Keyboard Shortcuts</h3>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>Shortcut</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><kbd>⌃</kbd> <kbd>Space</kbd></td>
+                  <td>Start or stop the audio engine (works with sidebar collapsed).</td>
+                </tr>
+                <tr>
+                  <td><kbd>⌘</kbd> <kbd>.</kbd></td>
+                  <td>Panic Mute — stop engine and silence all audio immediately.</td>
+                </tr>
+                <tr>
+                  <td><kbd>⌘</kbd> <kbd>1</kbd></td>
+                  <td>Switch to Helix Native (when installed).</td>
+                </tr>
+                <tr>
+                  <td><kbd>⌘</kbd> <kbd>2</kbd></td>
+                  <td>Switch to Helix Stadium Native (when installed).</td>
+                </tr>
+                <tr>
+                  <td><kbd>⌘</kbd> <kbd>B</kbd></td>
+                  <td>Show or hide the controls sidebar (remembered across launches).</td>
+                </tr>
+                <tr>
+                  <td><kbd>⌘</kbd> <kbd>,</kbd></td>
+                  <td>Open Settings window.</td>
+                </tr>
+                <tr>
+                  <td><kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>↑</kbd> / <kbd>↓</kbd></td>
+                  <td>Increase or decrease post-plugin Output Gain by 1 dB.</td>
+                </tr>
+                <tr>
+                  <td><kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>0</kbd></td>
+                  <td>Reset Output Gain to <code>0.0 dB</code> (unity).</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="safety-troubleshooting" class="docs-section">
+          <h2>Safety, Behavior &amp; Troubleshooting</h2>
+
+          <div class="docs-callout docs-callout-warn">
+            <p><strong>Acoustic feedback protection:</strong> when both the built-in Mac microphone and built-in speakers are selected, Pluck displays a feedback warning banner and refuses to auto-start the engine. Use headphones or an external audio interface.</p>
+          </div>
+
+          <h3>Runtime Safety &amp; Updates</h3>
+          <ul>
+            <li><strong>USB disconnect safety</strong>: if your active input or output device disconnects mid-session, Pluck stops the engine immediately instead of switching live audio to the built-in microphone.</li>
+            <li><strong>Transient CoreAudio changes</strong>: if a sample-rate or buffer change stops the underlying engine while your selected devices remain connected, Pluck reconfigures and recovers automatically.</li>
+            <li><strong>Idle sleep prevention</strong>: while the audio engine is running, Pluck holds a macOS activity assertion so idle system sleep will not interrupt playing.</li>
+            <li><strong>Automatic updates</strong>: Pluck uses Sparkle 2 with EdDSA-signed releases (daily checks and <strong>Pluck → Check for Updates…</strong>). Before relaunching to install an update, it saves your plugin state and stops the audio engine cleanly.</li>
+          </ul>
+
+          <h3>Silent Input After Updating</h3>
+          <p>If Pluck receives no input signal after replacing the app bundle (especially with local builds), toggle <strong>System Settings → Privacy &amp; Security → Microphone → Pluck</strong> off and back on, or reset the permission in Terminal:</p>
+          <pre><code>tccutil reset Microphone pl.tepper.Pluck</code></pre>
+
+          <h3>Reporting Bugs &amp; Diagnostics</h3>
+          <p>Before opening an issue on <a href="https://github.com/filiptepper/Pluck/issues" rel="noopener noreferrer">GitHub Issues</a>, run <strong>Help → Copy Audio Diagnostics</strong> and paste the report. It includes your macOS and Pluck versions, active/installed plugins, IN/OUT devices, buffer size, <code>Direct</code>/<code>Buffered</code> audio path, estimated latency, output gain, bypass state, startup flags, and MIDI status.</p>
+        </section>
+
+        <section id="changelog" class="docs-section">
+          <h2>Changelog</h2>
+          <p>Summary of notable changes across releases, kept in sync with the repository's changelog.</p>
+
+          <div class="docs-changelog-entry">
+            <div class="docs-changelog-heading">
+              <h3>Unreleased</h3>
+              <span class="docs-changelog-date">On <code>main</code></span>
+            </div>
+            <ul>
+              <li><strong>Startup settings</strong> (<kbd>⌘</kbd> <kbd>,</kbd>): added independent <strong>Open in Full Screen</strong> and <strong>Auto-Start Engine</strong> toggles with saved-device waiting, feedback-risk skipping, plugin-switch stay-stopped, and diagnostics reporting.</li>
+              <li><strong>Direct single-device duplex mode</strong>: automatically bypasses the ring buffer (~10.7 ms lower latency at 48 kHz) when IN and OUT share the same device and sample rate, with a <span class="docs-badge docs-badge-direct">Direct</span> / <span class="docs-badge docs-badge-buffered">Buffered</span> badge and automatic fallback.</li>
+              <li><strong>Live buffer &amp; recovery fixes</strong>: buffer-size changes while running now reconfigure cleanly and update latency; unexpected <code>AVAudioEngineConfigurationChange</code> stops recover automatically when devices stay connected.</li>
+            </ul>
+          </div>
+
+          <div class="docs-changelog-entry">
+            <div class="docs-changelog-heading">
+              <h3>1.2</h3>
+              <span class="docs-changelog-date">2026-12-23</span>
+            </div>
+            <ul>
+              <li>Added post-Helix <strong>Output Gain</strong> (<code>-∞</code> to <code>+12 dB</code>) with zero-latency ramped gain, live post-gain meter, and <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>↑</kbd>/<kbd>↓</kbd>/<kbd>0</kbd> shortcuts.</li>
+              <li>Added <strong>MIDI &amp; Bluetooth MIDI</strong> forwarding, virtual <code>Pluck</code> port, built-in wireless pairing window, activity LED, and <strong>MIDI Monitor</strong> with Test MIDI sender.</li>
+              <li>Added Sparkle 2 automatic updates, collapsible sidebar (<kbd>⌘</kbd> <kbd>B</kbd>), title-bar engine toggle, and the <strong>Engine</strong> menu.</li>
+              <li>Switched to in-process AU hosting (one plugin per launch) with per-plugin minimum editor sizes and deleted-plugin cache fallback.</li>
+            </ul>
+          </div>
+
+          <div class="docs-changelog-entry">
+            <div class="docs-changelog-heading">
+              <h3>1.1</h3>
+              <span class="docs-changelog-date">2026-12-21</span>
+            </div>
+            <ul>
+              <li>Added <strong>Helix Stadium Native</strong> support alongside Helix Native with a unified toolbar switcher (<kbd>⌘</kbd> <kbd>1</kbd> / <kbd>⌘</kbd> <kbd>2</kbd>) and <strong>Rescan Plugins</strong>.</li>
+              <li>Added independent per-plugin preset files, AU plugin latency reporting, and safe stop-before-switch behavior.</li>
+            </ul>
+          </div>
+
+          <div class="docs-changelog-entry">
+            <div class="docs-changelog-heading">
+              <h3>1.0</h3>
+              <span class="docs-changelog-date">2026-12-19</span>
+            </div>
+            <ul>
+              <li>Initial open-source Universal release for macOS 12.0+ with CoreAudio AUHAL capture, lock-free SPSC ring buffer, Multi-Output routing, hardware-clamped buffer sizes, 30 Hz VU meters, and Panic Mute (<kbd>⌘</kbd> <kbd>.</kbd>).</li>
+            </ul>
+          </div>
+
+          <p class="docs-changelog-footer">Full details: <a href="https://github.com/filiptepper/Pluck/blob/main/CHANGELOG.md" rel="noopener noreferrer">CHANGELOG.md on GitHub</a> · <a href="https://github.com/filiptepper/Pluck/releases" rel="noopener noreferrer">GitHub Releases</a></p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-row">
+        <div class="footer-links">
+          <a href="../">Home</a>
+          <a href="./">Docs</a>
+          <a href="https://github.com/filiptepper/Pluck" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/filiptepper/Pluck/releases" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/filiptepper/Pluck/issues" rel="noopener noreferrer">Issues</a>
+          <a href="https://github.com/filiptepper/Pluck/blob/main/LICENSE" rel="noopener noreferrer">MIT License</a>
+        </div>
+        <p class="footer-credit">made by <a href="https://filip.tepper.pl/" rel="noopener noreferrer">Filip Tepper</a> · <a href="https://teppah.com/" rel="noopener noreferrer">teppah</a></p>
+      </div>
+      <p class="footer-disclaimer">Line 6 and Helix are registered trademarks of Yamaha Guitar Group, Inc. Pluck is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Yamaha Guitar Group, Inc. or Line 6.</p>
+    </div>
+  </footer>
+</body>
+</html>
