@@ -165,6 +165,8 @@ Found a bug, hit a weird audio interface quirk, or have an idea? Please open an 
 
 Pull requests are very welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on code style, concurrency rules, and PR workflow.
 
+If Pluck is useful for your playing, you can support development via **Pluck → Donate…** or on [Ko-fi](https://ko-fi.com/filiptepper).
+
 ---
 
 ## Trademark Disclaimer

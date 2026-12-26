@@ -1521,6 +1521,7 @@ public final class AudioEngineManager: ObservableObject {
             selectedPlugin = plugin
             userDefaults.set(plugin.rawValue, forKey: Keys.selectedPlugin)
             userDefaults.set(true, forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
+            DonationPromptController.markInternalRelaunch(in: userDefaults)
             logger.info("Relaunching to switch from \(loaded.displayName, privacy: .public) to \(plugin.displayName, privacy: .public)")
             relaunch()
             return

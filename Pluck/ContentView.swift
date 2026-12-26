@@ -12,6 +12,7 @@ struct ContentView: View {
 
     @ObservedObject var manager: AudioEngineManager
     var fullScreenController: LaunchFullScreenController? = nil
+    var donationPromptController: DonationPromptController? = nil
 
     /// Whether the sidebar is hidden, giving the plugin editor the window's full width.
     /// Persisted so it survives relaunch.
@@ -37,7 +38,12 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: isSidebarCollapsed)
         .navigationTitle(manager.windowTitle)
         .modifier(TitleBarToolbar(isSidebarCollapsed: $isSidebarCollapsed, manager: manager))
-        .background(fullScreenAccessor)
+        .background(
+            ZStack {
+                fullScreenAccessor
+                donationPromptAccessor
+            }
+        )
         .onAppear {
             manager.activate()
         }
@@ -63,6 +69,14 @@ struct ContentView: View {
     private var fullScreenAccessor: some View {
         if let fullScreenController {
             LaunchFullScreenAccessor(controller: fullScreenController)
+                .frame(width: 0, height: 0)
+        }
+    }
+
+    @ViewBuilder
+    private var donationPromptAccessor: some View {
+        if let donationPromptController {
+            DonationPromptAccessor(controller: donationPromptController)
                 .frame(width: 0, height: 0)
         }
     }

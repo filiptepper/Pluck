@@ -30,6 +30,7 @@ pbxproj_content = """// !$*UTF8*$!
 		00000031 /* OutputGain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000032 /* OutputGain.swift */; };
 		00000033 /* InputChannelSelect.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000034 /* InputChannelSelect.swift */; };
 		00000035 /* StartupSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000036 /* StartupSettings.swift */; };
+		00000037 /* DonationPromptController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000038 /* DonationPromptController.swift */; };
 		00000021 /* SupportedPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000022 /* SupportedPlugin.swift */; };
 		00000023 /* UpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000024 /* UpdateController.swift */; };
 		00000025 /* Sparkle.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00000027 /* Sparkle.framework */; };
@@ -66,6 +67,7 @@ pbxproj_content = """// !$*UTF8*$!
 		00000032 /* OutputGain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputGain.swift; sourceTree = "<group>"; };
 		00000034 /* InputChannelSelect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputChannelSelect.swift; sourceTree = "<group>"; };
 		00000036 /* StartupSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupSettings.swift; sourceTree = "<group>"; };
+		00000038 /* DonationPromptController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DonationPromptController.swift; sourceTree = "<group>"; };
 		0000001f /* PluckAtomics.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PluckAtomics.h; sourceTree = "<group>"; };
 		00000022 /* SupportedPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportedPlugin.swift; sourceTree = "<group>"; };
 		00000024 /* UpdateController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateController.swift; sourceTree = "<group>"; };
@@ -137,6 +139,7 @@ pbxproj_content = """// !$*UTF8*$!
 				00000032 /* OutputGain.swift */,
 				00000034 /* InputChannelSelect.swift */,
 				00000036 /* StartupSettings.swift */,
+				00000038 /* DonationPromptController.swift */,
 				0000001f /* PluckAtomics.h */,
 				00000015 /* AUViewRepresentable.swift */,
 				00000016 /* Assets.xcassets */,
@@ -258,6 +261,7 @@ pbxproj_content = """// !$*UTF8*$!
 				00000031 /* OutputGain.swift in Sources */,
 				00000033 /* InputChannelSelect.swift in Sources */,
 				00000035 /* StartupSettings.swift in Sources */,
+				00000037 /* DonationPromptController.swift in Sources */,
 				00000014 /* AUViewRepresentable.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

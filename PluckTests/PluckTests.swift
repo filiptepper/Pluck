@@ -2748,6 +2748,297 @@ final class PluckTests: XCTestCase {
         XCTAssertTrue(manager.isRunning)
     }
 
+    // MARK: - Donation Prompt Tests
+
+    @MainActor
+    private func makeTestWindow() -> NSWindow {
+        NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+    }
+
+    @MainActor
+    func testDonationPromptTriggersOnceOnFifthUserLaunch() async {
+        let defaults = makeIsolatedDefaults()
+        let window = makeTestWindow()
+        var presentedCount = 0
+
+        for launch in 1...4 {
+            let controller = DonationPromptController(
+                userDefaults: defaults,
+                settleDelay: 0.01,
+                fullScreenPollInterval: 0.01,
+                presentAlert: { _, completion in
+                    presentedCount += 1
+                    completion(false)
+                }
+            )
+            XCTAssertFalse(controller.recordAppLaunch(), "Launch \(launch) should not trigger")
+            controller.attachIfNeeded(to: window)
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            XCTAssertEqual(presentedCount, 0)
+            XCTAssertEqual(defaults.integer(forKey: DonationPromptKeys.launchCount), launch)
+        }
+
+        let fifth = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.01,
+            fullScreenPollInterval: 0.01,
+            presentAlert: { _, completion in
+                presentedCount += 1
+                completion(false)
+            }
+        )
+        XCTAssertTrue(fifth.recordAppLaunch())
+        fifth.attachIfNeeded(to: window)
+        await waitUntil { presentedCount == 1 }
+        XCTAssertTrue(defaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+
+        let sixth = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.01,
+            fullScreenPollInterval: 0.01,
+            presentAlert: { _, completion in
+                presentedCount += 1
+                completion(false)
+            }
+        )
+        XCTAssertFalse(sixth.recordAppLaunch())
+        sixth.attachIfNeeded(to: window)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(presentedCount, 1)
+    }
+
+    @MainActor
+    func testPluginSwitchRelaunchDoesNotCountTowardDonationPrompt() async throws {
+        let defaults = makeIsolatedDefaults()
+        defaults.set(4, forKey: DonationPromptKeys.launchCount)
+
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: backend,
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        var relaunches = 0
+        manager.relaunchHandler = { relaunches += 1 }
+        manager.activate()
+        await waitUntil { manager.pluginLoadedInProcess != nil }
+
+        manager.selectPlugin(.helixNative)
+        XCTAssertEqual(relaunches, 1)
+        XCTAssertTrue(defaults.bool(forKey: DonationPromptKeys.skipLaunchCountOnNextLaunch))
+
+        var presented = false
+        let relaunchedController = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.01,
+            presentAlert: { _, completion in
+                presented = true
+                completion(false)
+            }
+        )
+        XCTAssertFalse(relaunchedController.recordAppLaunch())
+        XCTAssertFalse(defaults.bool(forKey: DonationPromptKeys.skipLaunchCountOnNextLaunch))
+        XCTAssertEqual(defaults.integer(forKey: DonationPromptKeys.launchCount), 4)
+        XCTAssertFalse(presented)
+    }
+
+    @MainActor
+    func testUpdateRelaunchSkipsCountingAndResumesOnNextUserLaunch() {
+        let defaults = makeIsolatedDefaults()
+        defaults.set(4, forKey: DonationPromptKeys.launchCount)
+
+        DonationPromptController.markInternalRelaunch(in: defaults)
+        let skipped = DonationPromptController(userDefaults: defaults)
+        XCTAssertFalse(skipped.recordAppLaunch())
+        XCTAssertEqual(defaults.integer(forKey: DonationPromptKeys.launchCount), 4)
+        XCTAssertFalse(defaults.bool(forKey: DonationPromptKeys.skipLaunchCountOnNextLaunch))
+
+        let nextUserLaunch = DonationPromptController(userDefaults: defaults)
+        XCTAssertTrue(nextUserLaunch.recordAppLaunch())
+        XCTAssertEqual(defaults.integer(forKey: DonationPromptKeys.launchCount), 5)
+    }
+
+    @MainActor
+    func testMenuDonateDoesNotSuppressFifthLaunchPrompt() async {
+        let defaults = makeIsolatedDefaults()
+        let window = makeTestWindow()
+        var openedURLs: [URL] = []
+        var presentedCount = 0
+
+        let early = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.01,
+            openURL: { openedURLs.append($0) }
+        )
+        early.openDonationPage()
+        XCTAssertEqual(openedURLs, [DonationSupport.donateURL])
+        XCTAssertFalse(defaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+
+        defaults.set(4, forKey: DonationPromptKeys.launchCount)
+        let fifth = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.01,
+            openURL: { openedURLs.append($0) },
+            presentAlert: { _, completion in
+                presentedCount += 1
+                completion(false)
+            }
+        )
+        XCTAssertTrue(fifth.recordAppLaunch())
+        fifth.attachIfNeeded(to: window)
+        await waitUntil { presentedCount == 1 }
+        XCTAssertEqual(openedURLs, [DonationSupport.donateURL])
+    }
+
+    @MainActor
+    func testDonationAlertButtonsOpenURLOnlyOnDonate() async {
+        let donateDefaults = makeIsolatedDefaults()
+        donateDefaults.set(4, forKey: DonationPromptKeys.launchCount)
+        var donateURLs: [URL] = []
+        let donateWindow = makeTestWindow()
+        let donateController = DonationPromptController(
+            userDefaults: donateDefaults,
+            settleDelay: 0.01,
+            openURL: { donateURLs.append($0) },
+            presentAlert: { _, completion in completion(true) }
+        )
+        XCTAssertTrue(donateController.recordAppLaunch())
+        donateController.attachIfNeeded(to: donateWindow)
+        await waitUntil { donateURLs.count == 1 }
+        XCTAssertEqual(donateURLs, [DonationSupport.donateURL])
+        XCTAssertTrue(donateDefaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+
+        let dismissDefaults = makeIsolatedDefaults()
+        dismissDefaults.set(4, forKey: DonationPromptKeys.launchCount)
+        var dismissURLs: [URL] = []
+        var dismissPresented = false
+        let dismissWindow = makeTestWindow()
+        let dismissController = DonationPromptController(
+            userDefaults: dismissDefaults,
+            settleDelay: 0.01,
+            openURL: { dismissURLs.append($0) },
+            presentAlert: { _, completion in
+                dismissPresented = true
+                completion(false)
+            }
+        )
+        XCTAssertTrue(dismissController.recordAppLaunch())
+        dismissController.attachIfNeeded(to: dismissWindow)
+        await waitUntil { dismissPresented }
+        XCTAssertTrue(dismissURLs.isEmpty)
+        XCTAssertTrue(dismissDefaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+    }
+
+    @MainActor
+    func testDonationPromptMarksShownImmediatelyOnPresentation() async {
+        let defaults = makeIsolatedDefaults()
+        defaults.set(4, forKey: DonationPromptKeys.launchCount)
+        let window = makeTestWindow()
+        var presented = false
+
+        let controller = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.01,
+            presentAlert: { _, _ in
+                // Deliberately never invoke completion (simulates quitting while sheet is open).
+                presented = true
+            }
+        )
+        XCTAssertTrue(controller.recordAppLaunch())
+        controller.attachIfNeeded(to: window)
+        await waitUntil { presented }
+        XCTAssertTrue(defaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+
+        let next = DonationPromptController(userDefaults: defaults)
+        XCTAssertFalse(next.recordAppLaunch())
+    }
+
+    @MainActor
+    func testDonationPromptRetriesNextLaunchIfPreviousTerminatedBeforePresentation() async {
+        let defaults = makeIsolatedDefaults()
+        defaults.set(4, forKey: DonationPromptKeys.launchCount)
+
+        // Launch 5 exits before the sheet is ever presented.
+        let fifth = DonationPromptController(userDefaults: defaults, settleDelay: 10.0)
+        XCTAssertTrue(fifth.recordAppLaunch())
+        fifth.cancelPendingPresentation()
+        XCTAssertFalse(defaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+
+        var presented = false
+        let window = makeTestWindow()
+        let sixth = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.01,
+            presentAlert: { _, completion in
+                presented = true
+                completion(false)
+            }
+        )
+        XCTAssertTrue(sixth.recordAppLaunch())
+        sixth.attachIfNeeded(to: window)
+        await waitUntil { presented }
+        XCTAssertTrue(defaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+    }
+
+    @MainActor
+    func testDonationPromptHandlesLegacyAndCorruptDefaults() {
+        let legacyDefaults = makeIsolatedDefaults()
+        legacyDefaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
+        legacyDefaults.set(128, forKey: "pluck.bufferSize")
+        let legacy = DonationPromptController(userDefaults: legacyDefaults)
+        XCTAssertFalse(legacy.recordAppLaunch())
+        XCTAssertEqual(legacyDefaults.integer(forKey: DonationPromptKeys.launchCount), 1)
+
+        let corruptStringDefaults = makeIsolatedDefaults()
+        corruptStringDefaults.set("not-a-number", forKey: DonationPromptKeys.launchCount)
+        let corruptString = DonationPromptController(userDefaults: corruptStringDefaults)
+        XCTAssertFalse(corruptString.recordAppLaunch())
+        XCTAssertEqual(corruptStringDefaults.integer(forKey: DonationPromptKeys.launchCount), 1)
+
+        let negativeDefaults = makeIsolatedDefaults()
+        negativeDefaults.set(-3, forKey: DonationPromptKeys.launchCount)
+        let negative = DonationPromptController(userDefaults: negativeDefaults)
+        XCTAssertFalse(negative.recordAppLaunch())
+        XCTAssertEqual(negativeDefaults.integer(forKey: DonationPromptKeys.launchCount), 1)
+    }
+
+    @MainActor
+    func testDonationPromptDefersUntilFullScreenTransitionFinishes() async {
+        let defaults = makeIsolatedDefaults()
+        defaults.set(4, forKey: DonationPromptKeys.launchCount)
+        let window = makeTestWindow()
+        var inTransition = true
+        var presented = false
+
+        let controller = DonationPromptController(
+            userDefaults: defaults,
+            settleDelay: 0.02,
+            fullScreenPollInterval: 0.02,
+            isFullScreenTransitionInFlight: { inTransition },
+            presentAlert: { _, completion in
+                presented = true
+                completion(false)
+            }
+        )
+        XCTAssertTrue(controller.recordAppLaunch())
+        controller.attachIfNeeded(to: window)
+
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(presented)
+
+        inTransition = false
+        await waitUntil { presented }
+        XCTAssertTrue(defaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+    }
+
     // MARK: - Opt-in Real Hardware Tests
 
     func testCoreAudioDeviceFetching() throws {

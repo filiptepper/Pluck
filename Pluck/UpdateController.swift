@@ -7,11 +7,13 @@ final class UpdateController: NSObject, ObservableObject, SPUUpdaterDelegate {
     @Published private(set) var canCheckForUpdates = false
 
     private weak var audioManager: AudioEngineManager?
+    private let userDefaults: UserDefaults
     private var updaterController: SPUStandardUpdaterController?
     private var cancellable: AnyCancellable?
 
-    init(audioManager: AudioEngineManager?) {
+    init(audioManager: AudioEngineManager?, userDefaults: UserDefaults = .standard) {
         self.audioManager = audioManager
+        self.userDefaults = userDefaults
         super.init()
 
         // Skip starting Sparkle if SUPublicEDKey is not configured yet (e.g. fresh fork/local dev).
@@ -41,6 +43,7 @@ final class UpdateController: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        DonationPromptController.markInternalRelaunch(in: userDefaults)
         audioManager?.savePluginState()
         audioManager?.stopEngineSynchronouslyForTermination()
     }
