@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pluck — Standalone macOS Host for Line 6 Helix Native</title>
+  <meta name="description" content="A lightweight, ultra-low-latency macOS host for Line 6 Helix Native and Helix Stadium Native. Plug in your guitar, pick your headphones, and play without a DAW.">
+
+  <!-- TODO: Replace YOUR-DOMAIN.com once custom domain is connected -->
+  <link rel="canonical" href="https://YOUR-DOMAIN.com/">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Pluck">
+  <meta property="og:title" content="Pluck — Play Helix Native without a DAW">
+  <meta property="og:description" content="A lightweight, ultra-low-latency macOS host for Line 6 Helix Native and Helix Stadium Native. Free and open source.">
+  <meta property="og:url" content="https://YOUR-DOMAIN.com/">
+  <meta property="og:image" content="https://YOUR-DOMAIN.com/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Pluck app icon with tagline: Ultra-low-latency macOS host for Line 6 Helix Native and Helix Stadium Native">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Pluck — Play Helix Native without a DAW">
+  <meta name="twitter:description" content="A lightweight, ultra-low-latency macOS host for Line 6 Helix Native and Helix Stadium Native. Free and open source.">
+  <meta name="twitter:image" content="https://YOUR-DOMAIN.com/assets/og-image.png">
+
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top">
+        <img class="brand-icon" src="assets/app-icon.png" width="28" height="28" alt="">
+        <span>Pluck</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/filiptepper/Pluck" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="container">
+        <img class="hero-icon" src="assets/app-icon.png" width="80" height="80" alt="Pluck app icon">
+        <h1 class="hero-title">Play Helix Native without a DAW.</h1>
+        <p class="hero-subtitle">A lightweight macOS host for Line 6 Helix Native and Helix Stadium Native. Plug in your guitar, pick your headphones, and play at ultra-low latency.</p>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/filiptepper/Pluck/releases/latest" data-download-link>
+            <span>Download for macOS</span>
+            <span class="version-badge" data-release-version hidden></span>
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/filiptepper/Pluck" rel="noopener noreferrer">View on GitHub</a>
+        </div>
+
+        <p class="hero-meta">Free &amp; Open Source (MIT) · macOS 12+ · Apple Silicon &amp; Intel · Signed &amp; Notarized</p>
+
+        <figure class="hero-shot">
+          <button
+            type="button"
+            class="screenshot-trigger"
+            data-lightbox-src="assets/screenshots/hero-main.png"
+            data-lightbox-caption="Pluck main window with Line 6 Helix Native and collapsible audio sidebar"
+            aria-label="Enlarge screenshot: Pluck main window with Line 6 Helix Native and collapsible audio sidebar"
+          >
+            <img
+              src="assets/screenshots/hero-main.png"
+              width="1600"
+              height="1000"
+              alt="Pluck main window showing the plugin switcher, output gain and engine status in the title bar, collapsible audio sidebar, and Line 6 Helix Native editor"
+              fetchpriority="high"
+            >
+            <span class="zoom-badge" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 2h4v4M6 14H2v-4M14 2l-4.5 4.5M2 14l4.5-4.5"/>
+              </svg>
+              Expand
+            </span>
+          </button>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" class="section section-subtle" aria-labelledby="features-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="features-heading" class="section-title">Built for plugging in and playing.</h2>
+          <p class="section-subtitle">Everything you need to run your favorite Line 6 plugins live on your Mac, with none of the DAW clutter.</p>
+        </div>
+
+        <ul class="feature-grid">
+          <li class="feature-item">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 7h10M4 17h10M14 7l3 3-3 3M14 17l3-3"/>
+                <circle cx="19.5" cy="7" r="1.5"/>
+                <circle cx="19.5" cy="17" r="1.5"/>
+              </svg>
+            </div>
+            <h3>Decoupled Audio I/O</h3>
+            <p>Plug your guitar into any audio interface and listen on headphones or studio monitors—no macOS Aggregate Devices needed.</p>
+          </li>
+
+          <li class="feature-item">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="13" r="8"/>
+                <path d="M12 13l3.5-3.5M12 5V3M9 3h6"/>
+              </svg>
+            </div>
+            <h3>Ultra-Low Latency</h3>
+            <p>Pick hardware buffer sizes from 32 to 512 samples with live round-trip latency display and automatic clock-drift protection.</p>
+          </li>
+
+          <li class="feature-item">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+                <path d="M8 9h8M8 14h3M15 14h1"/>
+              </svg>
+            </div>
+            <h3>Helix Native &amp; Stadium Native</h3>
+            <p>Embeds Line 6 Helix Native and Helix Stadium Native with auto-fit window sizing, toolbar switching (<kbd>⌘1</kbd> / <kbd>⌘2</kbd>), and saved tone state.</p>
+          </li>
+
+          <li class="feature-item">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/>
+                <circle cx="8" cy="12" r="1"/>
+                <circle cx="12" cy="8" r="1"/>
+                <circle cx="16" cy="12" r="1"/>
+                <circle cx="10" cy="15.5" r="1"/>
+                <circle cx="14" cy="15.5" r="1"/>
+              </svg>
+            </div>
+            <h3>MIDI &amp; Bluetooth Pedals</h3>
+            <p>Forward USB, 5-pin, and Bluetooth LE foot controllers directly, plus a virtual <code>Pluck</code> MIDI port for backing tracks.</p>
+          </li>
+
+          <li class="feature-item">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+                <path d="M9 4v16"/>
+                <path d="M13 10h4M13 14h3"/>
+              </svg>
+            </div>
+            <h3>Stage-Ready Controls</h3>
+            <p>Collapse the sidebar (<kbd>⌘B</kbd>) to focus on your amp, dial post-plugin output gain in the title bar, and hit Panic Mute (<kbd>⌘.</kbd>) anytime.</p>
+          </li>
+
+          <li class="feature-item">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/>
+                <path d="M9 12l2 2 4-4"/>
+              </svg>
+            </div>
+            <h3>Native macOS Polish</h3>
+            <p>Signed and notarized Universal binary for Apple Silicon and Intel, with real-time VU meters and automatic Sparkle updates.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section" aria-labelledby="screenshots-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="screenshots-heading" class="section-title">Designed to stay out of your way.</h2>
+          <p class="section-subtitle">Click any view to inspect the controls up close.</p>
+        </div>
+
+        <div class="screenshot-grid">
+          <figure class="screenshot-card">
+            <button
+              type="button"
+              class="screenshot-trigger"
+              data-lightbox-src="assets/screenshots/audio-controls.png"
+              data-lightbox-caption="Audio & Latency Controls — independent input and output routing, buffer sizes, live latency readout, VU meters, and Panic Mute"
+              aria-label="Enlarge screenshot: Audio & Latency Controls"
+            >
+              <img
+                src="assets/screenshots/audio-controls.png"
+                width="1200"
+                height="900"
+                alt="Pluck Audio and Latency panel showing independent input and output device pickers, buffer size selector from 32 to 512 samples, live round-trip latency, VU meters, and Panic Mute button"
+                loading="lazy"
+              >
+              <span class="zoom-badge" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10 2h4v4M6 14H2v-4M14 2l-4.5 4.5M2 14l4.5-4.5"/>
+                </svg>
+                Expand
+              </span>
+            </button>
+            <figcaption class="screenshot-caption">
+              <h3>Audio &amp; Latency Controls</h3>
+              <p>Independent input/output pickers, channel routing, buffer size controls, and live latency monitoring.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="screenshot-card">
+            <button
+              type="button"
+              class="screenshot-trigger"
+              data-lightbox-src="assets/screenshots/midi-setup.png"
+              data-lightbox-caption="MIDI & Bluetooth LE — active MIDI sources, built-in Bluetooth MIDI pairing, live MIDI Monitor, and Test MIDI sender"
+              aria-label="Enlarge screenshot: MIDI & Bluetooth LE"
+            >
+              <img
+                src="assets/screenshots/midi-setup.png"
+                width="1200"
+                height="900"
+                alt="Pluck MIDI and Bluetooth Setup panel showing USB, Bluetooth LE, and virtual Pluck MIDI sources, pairing and Test MIDI buttons, and live MIDI Monitor log"
+                loading="lazy"
+              >
+              <span class="zoom-badge" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10 2h4v4M6 14H2v-4M14 2l-4.5 4.5M2 14l4.5-4.5"/>
+                </svg>
+                Expand
+              </span>
+            </button>
+            <figcaption class="screenshot-caption">
+              <h3>MIDI &amp; Bluetooth LE</h3>
+              <p>Built-in Bluetooth MIDI pairing, virtual port support, live MIDI Monitor, and one-click Test MIDI.</p>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section section-subtle" aria-labelledby="install-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="install-heading" class="section-title">Up and playing in a minute.</h2>
+          <p class="section-subtitle">Drop Pluck into Applications, allow microphone access for your interface, and start jamming.</p>
+        </div>
+
+        <div class="install-grid">
+          <div class="install-column">
+            <h3>Requirements</h3>
+            <ul class="requirements-list">
+              <li><strong>macOS 12.0 Monterey or later</strong> — Universal binary for both Apple Silicon and Intel Macs.</li>
+              <li><strong>Line 6 Audio Unit plugin</strong> — Helix Native and/or Helix Stadium Native (<code>.component</code>) installed on your Mac.</li>
+              <li><strong>Audio hardware</strong> — Any CoreAudio guitar interface plus headphones or studio monitors.</li>
+            </ul>
+          </div>
+
+          <div class="install-column">
+            <h3>Install</h3>
+            <ol class="steps-list">
+              <li>
+                <span class="step-num" aria-hidden="true">1</span>
+                <div>
+                  <strong>Download the disk image</strong>
+                  <p>Grab the latest signed and notarized release: <a href="https://github.com/filiptepper/Pluck/releases/latest" data-download-link>Download Pluck.dmg</a><span class="inline-version" data-release-version hidden></span>.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num" aria-hidden="true">2</span>
+                <div>
+                  <strong>Copy to Applications</strong>
+                  <p>Open the <code>.dmg</code> and drag <code>Pluck.app</code> into <code>/Applications</code>.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-num" aria-hidden="true">3</span>
+                <div>
+                  <strong>Launch &amp; allow input</strong>
+                  <p>Open Pluck and allow Microphone access when prompted so macOS can read your guitar interface.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-links">
+        <a href="https://github.com/filiptepper/Pluck" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/filiptepper/Pluck/releases" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/filiptepper/Pluck/issues" rel="noopener noreferrer">Issues</a>
+        <a href="https://github.com/filiptepper/Pluck/blob/main/LICENSE" rel="noopener noreferrer">MIT License</a>
+      </div>
+      <p class="footer-disclaimer">Line 6 and Helix are registered trademarks of Yamaha Guitar Group, Inc. Pluck is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Yamaha Guitar Group, Inc. or Line 6.</p>
+    </div>
+  </footer>
+
+  <dialog id="lightbox" class="lightbox" aria-labelledby="lightbox-caption">
+    <div class="lightbox-surface">
+      <div class="lightbox-bar">
+        <p id="lightbox-caption" class="lightbox-caption"></p>
+        <button type="button" class="lightbox-close" aria-label="Close screenshot preview">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4.5 4.5l9 9M13.5 4.5l-9 9"/>
+          </svg>
+        </button>
+      </div>
+      <div class="lightbox-frame">
+        <img id="lightbox-img" alt="">
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>

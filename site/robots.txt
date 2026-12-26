@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+# TODO: Replace YOUR-DOMAIN.com once custom domain is connected
+Sitemap: https://YOUR-DOMAIN.com/sitemap.xml
