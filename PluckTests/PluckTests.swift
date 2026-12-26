@@ -2140,6 +2140,344 @@ final class PluckTests: XCTestCase {
         XCTAssertNil(manager.activeTransportMode)
     }
 
+    // MARK: - Startup Settings & Auto-Start Engine Tests
+
+    @MainActor
+    func testAutoStartEngineStartsAutomaticallyWhenPluginLoads() async {
+        let iface = AudioDevice(deviceID: 10, name: "Scarlett", uid: "scarlett-uid", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [iface], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+        defaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        defaults.set("scarlett-uid", forKey: "pluck.selectedInputUID")
+        defaults.set("scarlett-uid", forKey: "pluck.selectedOutputUID")
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        manager.activate()
+        await waitUntil { manager.isRunning }
+
+        XCTAssertTrue(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 1)
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Auto-Start Engine=true"))
+    }
+
+    @MainActor
+    func testAutoStartEngineOffByDefaultDoesNotStartOnActivate() async {
+        let iface = AudioDevice(deviceID: 10, name: "Scarlett", uid: "scarlett-uid", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [iface], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        manager.activate()
+        await waitUntil { manager.loadedPlugin != nil && manager.activeUnit != nil }
+
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 0)
+        XCTAssertEqual(manager.engineState, .ready(.helixStadiumNative, stoppedForSwitch: false))
+    }
+
+    @MainActor
+    func testAutoStartWaitsForSavedDeviceEvenWithBuiltInFallbackAndRestoresChannel() async {
+        let builtInMic = AudioDevice(deviceID: 11, name: "MacBook Pro Microphone", uid: "BuiltInMicrophoneDevice", inputChannels: 1, outputChannels: 0, sampleRate: 48000)
+        let builtInSpeaker = AudioDevice(deviceID: 12, name: "MacBook Pro Speakers", uid: "BuiltInSpeakerDevice", inputChannels: 0, outputChannels: 2, sampleRate: 48000)
+        let usb = AudioDevice(deviceID: 20, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+
+        let hardware = MockAudioHardware(devices: [builtInMic, builtInSpeaker], defaultInputID: 11, defaultOutputID: 12)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+        defaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        defaults.set("usb-scarlett", forKey: "pluck.selectedInputUID")
+        defaults.set("usb-scarlett", forKey: "pluck.selectedOutputUID")
+        defaults.set(1, forKey: "pluck.selectedInputChannel")
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        manager.activate()
+        await waitUntil { manager.engineState == .waitingForSavedDevice }
+
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 0, "Must not start on fallback built-in devices.")
+        XCTAssertEqual(manager.engineState, .waitingForSavedDevice)
+
+        // Connecting the saved interface selects it, restores channel #2 (index 1), and auto-starts.
+        hardware.simulateDeviceListChange([builtInMic, builtInSpeaker, usb])
+        await waitUntil { manager.isRunning }
+
+        XCTAssertEqual(manager.selectedInputDevice?.uid, "usb-scarlett")
+        XCTAssertEqual(manager.selectedOutputDevice?.uid, "usb-scarlett")
+        XCTAssertEqual(manager.selectedInputChannel, 1)
+        XCTAssertEqual(backend.configureCount, 1)
+    }
+
+    @MainActor
+    func testWaitingForSavedDeviceCancelledByStopOrManualDeviceSelection() async {
+        let builtInMic = AudioDevice(deviceID: 11, name: "MacBook Pro Microphone", uid: "BuiltInMicrophoneDevice", inputChannels: 1, outputChannels: 0, sampleRate: 48000)
+        let builtInSpeaker = AudioDevice(deviceID: 12, name: "MacBook Pro Speakers", uid: "BuiltInSpeakerDevice", inputChannels: 0, outputChannels: 2, sampleRate: 48000)
+        let usb = AudioDevice(deviceID: 20, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+
+        // Case 1: Cancelled by manual stopEngine()
+        let stopHardware = MockAudioHardware(devices: [builtInMic, builtInSpeaker], defaultInputID: 11, defaultOutputID: 12)
+        let stopBackend = MockAudioBackend()
+        stopBackend.componentAvailable = true
+        stopBackend.returnsStandInUnit = true
+        let stopDefaults = makeIsolatedDefaults()
+        stopDefaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        stopDefaults.set("usb-scarlett", forKey: "pluck.selectedInputUID")
+        stopDefaults.set("usb-scarlett", forKey: "pluck.selectedOutputUID")
+
+        let stopManager = AudioEngineManager(
+            hardware: stopHardware,
+            backend: stopBackend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: stopDefaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        stopManager.activate()
+        await waitUntil { stopManager.engineState == .waitingForSavedDevice }
+
+        stopManager.stopEngine()
+        XCTAssertEqual(stopManager.engineState, .ready(.helixStadiumNative, stoppedForSwitch: false))
+
+        stopHardware.simulateDeviceListChange([builtInMic, builtInSpeaker, usb])
+        await waitUntil { stopManager.availableDevices.contains(where: { $0.uid == "usb-scarlett" }) }
+        XCTAssertFalse(stopManager.isRunning)
+        XCTAssertEqual(stopBackend.configureCount, 0)
+
+        // Case 2: Cancelled by manual device selection
+        let selectHardware = MockAudioHardware(devices: [builtInMic, builtInSpeaker], defaultInputID: 11, defaultOutputID: 12)
+        let selectBackend = MockAudioBackend()
+        selectBackend.componentAvailable = true
+        selectBackend.returnsStandInUnit = true
+        let selectDefaults = makeIsolatedDefaults()
+        selectDefaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        selectDefaults.set("usb-scarlett", forKey: "pluck.selectedInputUID")
+        selectDefaults.set("usb-scarlett", forKey: "pluck.selectedOutputUID")
+
+        let selectManager = AudioEngineManager(
+            hardware: selectHardware,
+            backend: selectBackend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: selectDefaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        selectManager.activate()
+        await waitUntil { selectManager.engineState == .waitingForSavedDevice }
+
+        selectManager.selectedInputDevice = builtInMic
+        XCTAssertEqual(selectManager.engineState, .ready(.helixStadiumNative, stoppedForSwitch: false))
+
+        selectHardware.simulateDeviceListChange([builtInMic, builtInSpeaker, usb])
+        await waitUntil { selectManager.availableDevices.contains(where: { $0.uid == "usb-scarlett" }) }
+        XCTAssertFalse(selectManager.isRunning)
+        XCTAssertEqual(selectBackend.configureCount, 0)
+    }
+
+    @MainActor
+    func testAutoStartSkippedOnBuiltInFeedbackRisk() async {
+        let builtInMic = AudioDevice(deviceID: 11, name: "MacBook Pro Microphone", uid: "BuiltInMicrophoneDevice", inputChannels: 1, outputChannels: 0, sampleRate: 48000)
+        let builtInSpeaker = AudioDevice(deviceID: 12, name: "MacBook Pro Speakers", uid: "BuiltInSpeakerDevice", inputChannels: 0, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [builtInMic, builtInSpeaker], defaultInputID: 11, defaultOutputID: 12)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+        defaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        manager.activate()
+        await waitUntil {
+            if case .autoStartSkipped = manager.engineState { return true }
+            return false
+        }
+
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 0)
+        guard case .autoStartSkipped(let message) = manager.engineState else {
+            return XCTFail("Expected autoStartSkipped state, got \(manager.engineState)")
+        }
+        XCTAssertTrue(message.localizedCaseInsensitiveContains("feedback"))
+    }
+
+    @MainActor
+    func testPluginSwitchRelaunchSuppressesAutoStartOnce() async {
+        let iface = AudioDevice(deviceID: 10, name: "Scarlett", uid: "scarlett-uid", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [iface], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+        defaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        defaults.set("scarlett-uid", forKey: "pluck.selectedInputUID")
+        defaults.set("scarlett-uid", forKey: "pluck.selectedOutputUID")
+
+        let firstManager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        var relaunches = 0
+        firstManager.relaunchHandler = { relaunches += 1 }
+        firstManager.activate()
+        await waitUntil { firstManager.isRunning && firstManager.pluginLoadedInProcess == .helixStadiumNative }
+
+        // Switching plugin schedules relaunch and sets one-shot suppression flag.
+        firstManager.selectPlugin(.helixNative)
+        XCTAssertEqual(relaunches, 1)
+        XCTAssertTrue(defaults.bool(forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch))
+
+        // Simulated relaunch consumes the flag and stays stopped.
+        let relaunchBackend = MockAudioBackend()
+        relaunchBackend.componentAvailable = true
+        relaunchBackend.returnsStandInUnit = true
+        let relaunchedManager = AudioEngineManager(
+            hardware: hardware,
+            backend: relaunchBackend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        XCTAssertFalse(defaults.bool(forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch))
+        relaunchedManager.activate()
+        await waitUntil { relaunchedManager.loadedPlugin == .helixNative }
+
+        XCTAssertFalse(relaunchedManager.isRunning)
+        XCTAssertEqual(relaunchBackend.configureCount, 0)
+        XCTAssertEqual(relaunchedManager.engineState, .ready(.helixNative, stoppedForSwitch: true))
+
+        // Subsequent normal launch auto-starts again.
+        let nextBackend = MockAudioBackend()
+        nextBackend.componentAvailable = true
+        nextBackend.returnsStandInUnit = true
+        let nextManager = AudioEngineManager(
+            hardware: hardware,
+            backend: nextBackend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        nextManager.activate()
+        await waitUntil { nextManager.isRunning }
+
+        XCTAssertTrue(nextManager.isRunning)
+        XCTAssertEqual(nextBackend.configureCount, 1)
+    }
+
+    @MainActor
+    func testAutoStartIsLaunchOnlyAndDoesNotRestartAfterMidSessionDisconnect() async {
+        let usb = AudioDevice(deviceID: 10, name: "Scarlett 2i2", uid: "usb-scarlett", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [usb], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let defaults = makeIsolatedDefaults()
+        defaults.set(true, forKey: StartupPreferenceKeys.autoStartEngine)
+        defaults.set("usb-scarlett", forKey: "pluck.selectedInputUID")
+        defaults.set("usb-scarlett", forKey: "pluck.selectedOutputUID")
+
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        manager.activate()
+        await waitUntil { manager.isRunning }
+        XCTAssertEqual(backend.configureCount, 1)
+
+        // Mid-session disconnect stops the engine.
+        hardware.simulateDeviceListChange([])
+        await waitUntil { manager.engineState.isError && !backend.isRunning }
+        XCTAssertEqual(backend.configureCount, 1)
+
+        // Reconnecting later must NOT auto-restart.
+        hardware.simulateDeviceListChange([usb])
+        await waitUntil { manager.availableDevices.contains(where: { $0.uid == "usb-scarlett" }) }
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertEqual(backend.configureCount, 1)
+    }
+
+    @MainActor
+    func testLaunchFullScreenControllerRespectsPreferenceAndFiresOnce() {
+        let disabledDefaults = makeIsolatedDefaults()
+        let disabledController = LaunchFullScreenController(userDefaults: disabledDefaults)
+        XCTAssertFalse(disabledController.isEnabled)
+        XCTAssertFalse(disabledController.shouldEnterFullScreen(isAlreadyFullScreen: false, isEnteringFullScreen: false))
+
+        let alreadyFSDefaults = makeIsolatedDefaults()
+        alreadyFSDefaults.set(true, forKey: StartupPreferenceKeys.openInFullScreen)
+        let alreadyFSController = LaunchFullScreenController(userDefaults: alreadyFSDefaults)
+        XCTAssertTrue(alreadyFSController.isEnabled)
+        XCTAssertFalse(alreadyFSController.shouldEnterFullScreen(isAlreadyFullScreen: true, isEnteringFullScreen: false))
+        XCTAssertFalse(alreadyFSController.shouldEnterFullScreen(isAlreadyFullScreen: false, isEnteringFullScreen: false))
+
+        let enteringDefaults = makeIsolatedDefaults()
+        enteringDefaults.set(true, forKey: StartupPreferenceKeys.openInFullScreen)
+        let enteringController = LaunchFullScreenController(userDefaults: enteringDefaults)
+        XCTAssertFalse(enteringController.shouldEnterFullScreen(isAlreadyFullScreen: false, isEnteringFullScreen: true))
+
+        let enabledDefaults = makeIsolatedDefaults()
+        enabledDefaults.set(true, forKey: StartupPreferenceKeys.openInFullScreen)
+        let enabledController = LaunchFullScreenController(userDefaults: enabledDefaults)
+        XCTAssertTrue(enabledController.shouldEnterFullScreen(isAlreadyFullScreen: false, isEnteringFullScreen: false))
+        XCTAssertFalse(enabledController.shouldEnterFullScreen(isAlreadyFullScreen: false, isEnteringFullScreen: false))
+    }
+
+    @MainActor
+    func testPersistCurrentDeviceSelectionsIfNeededDoesNotOverwriteSavedUIDs() {
+        let dev1 = AudioDevice(deviceID: 10, name: "Scarlett", uid: "scarlett-uid", inputChannels: 2, outputChannels: 2, sampleRate: 48000)
+        let hardware = MockAudioHardware(devices: [dev1], defaultInputID: 10, defaultOutputID: 10)
+        let backend = MockAudioBackend()
+
+        // Empty defaults -> persists current default devices.
+        let emptyDefaults = makeIsolatedDefaults()
+        let manager1 = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: emptyDefaults, stateDirectoryURL: makeStateDirectory())
+        manager1.persistCurrentDeviceSelectionsIfNeeded()
+        XCTAssertEqual(emptyDefaults.string(forKey: "pluck.selectedInputUID"), "scarlett-uid")
+        XCTAssertEqual(emptyDefaults.string(forKey: "pluck.selectedOutputUID"), "scarlett-uid")
+
+        // Existing saved UIDs -> must not overwrite.
+        let existingDefaults = makeIsolatedDefaults()
+        existingDefaults.set("saved-in-uid", forKey: "pluck.selectedInputUID")
+        existingDefaults.set("saved-out-uid", forKey: "pluck.selectedOutputUID")
+        let manager2 = AudioEngineManager(hardware: hardware, backend: backend, userDefaults: existingDefaults, stateDirectoryURL: makeStateDirectory())
+        manager2.persistCurrentDeviceSelectionsIfNeeded()
+        XCTAssertEqual(existingDefaults.string(forKey: "pluck.selectedInputUID"), "saved-in-uid")
+        XCTAssertEqual(existingDefaults.string(forKey: "pluck.selectedOutputUID"), "saved-out-uid")
+    }
+
     // MARK: - Opt-in Real Hardware Tests
 
     func testCoreAudioDeviceFetching() throws {

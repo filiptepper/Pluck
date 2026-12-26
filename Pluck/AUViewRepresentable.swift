@@ -73,7 +73,7 @@ private final class AUPluginScrollView: NSScrollView {
 
     private func growWindowToFitMinimum() {
         pendingWindowGrowth = nil
-        guard let window, !window.inLiveResize else { return }
+        guard let window, !window.inLiveResize, !window.styleMask.contains(.fullScreen) else { return }
         let visible = visibleSize
         // When the editor doesn't fit, SwiftUI centres it, so only part of the shortfall shows
         // up as the title-bar inset (half of it, in practice); the rest hangs off the bottom.
@@ -107,11 +107,18 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
     /// Smallest size the editor is laid out at; below it the editor scrolls instead of shrinking.
     private let minimumEditorSize: CGSize
     private let sidebarWidth: CGFloat
+    private let shouldSkipWindowResize: @MainActor () -> Bool
 
-    public init(audioUnit: AVAudioUnit?, minimumEditorSize: CGSize = .zero, sidebarWidth: CGFloat = 257) {
+    public init(
+        audioUnit: AVAudioUnit?,
+        minimumEditorSize: CGSize = .zero,
+        sidebarWidth: CGFloat = 257,
+        shouldSkipWindowResize: @escaping @MainActor () -> Bool = { false }
+    ) {
         self.audioUnit = audioUnit
         self.minimumEditorSize = minimumEditorSize
         self.sidebarWidth = sidebarWidth
+        self.shouldSkipWindowResize = shouldSkipWindowResize
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -225,7 +232,9 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
     }
 
     private func fitWindowToPlugin(nativeSize: NSSize, containerView: NSView) {
-        guard let window = containerView.window else { return }
+        guard let window = containerView.window,
+              !window.styleMask.contains(.fullScreen),
+              !shouldSkipWindowResize() else { return }
 
         let desiredContentWidth = sidebarWidth + nativeSize.width
         let desiredContentHeight = max(minimumEditorSize.height, nativeSize.height)

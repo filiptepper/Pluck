@@ -10,6 +10,8 @@ public enum EngineState: Equatable, Sendable {
     case idle
     case loadingPlugin(SupportedPlugin)
     case ready(SupportedPlugin, stoppedForSwitch: Bool)
+    case waitingForSavedDevice
+    case autoStartSkipped(String)
     case starting
     case running
     case error(String)
@@ -25,6 +27,10 @@ public enum EngineState: Equatable, Sendable {
                 return "\(plugin.displayName) loaded — press Ctrl+Space to resume."
             }
             return "\(plugin.displayName) loaded."
+        case .waitingForSavedDevice:
+            return "Waiting for saved audio device to connect…"
+        case .autoStartSkipped(let message):
+            return message
         case .starting:
             return "Starting Audio Engine..."
         case .running:
@@ -1173,6 +1179,7 @@ public final class AudioEngineManager: ObservableObject {
     @Published public var selectedInputDevice: AudioDevice? = nil {
         didSet {
             guard isInitialized, !isSuppressingDidSet else { return }
+            cancelPendingLaunchAutoStart()
             logger.info("Selected input device changed: \(self.selectedInputDevice?.name ?? "None", privacy: .public)")
             if let dev = selectedInputDevice {
                 userDefaults.set(dev.uid, forKey: Keys.selectedInputUID)
@@ -1190,6 +1197,7 @@ public final class AudioEngineManager: ObservableObject {
     @Published public var selectedOutputDevice: AudioDevice? = nil {
         didSet {
             guard isInitialized, !isSuppressingDidSet else { return }
+            cancelPendingLaunchAutoStart()
             logger.info("Selected output device changed: \(self.selectedOutputDevice?.name ?? "None", privacy: .public)")
             if let dev = selectedOutputDevice {
                 userDefaults.set(dev.uid, forKey: Keys.selectedOutputUID)
@@ -1260,6 +1268,11 @@ public final class AudioEngineManager: ObservableObject {
     /// Test hook called after each engine-start callback from the worker, including stale ones.
     var engineStartCallbackObserver: (() -> Void)?
 
+    private let expectedLaunchInputUID: String?
+    private let expectedLaunchOutputUID: String?
+    private let savedLaunchInputChannel: Int?
+    private var pendingLaunchAutoStart: Bool = false
+    private var launchedFromPluginSwitch: Bool = false
     private var isInitialized = false
     private var isActivated = false
     private var isSuppressingDidSet = false
@@ -1315,6 +1328,17 @@ public final class AudioEngineManager: ObservableObject {
         let savedBufferSize = userDefaults.object(forKey: Keys.selectedBufferSize) as? Int
         let savedBypass = userDefaults.object(forKey: Keys.isBypassed) as? Bool
 
+        self.expectedLaunchInputUID = (savedInUID?.isEmpty == false) ? savedInUID : nil
+        self.expectedLaunchOutputUID = (savedOutUID?.isEmpty == false) ? savedOutUID : nil
+        self.savedLaunchInputChannel = savedChannel
+
+        let suppressedForSwitch = userDefaults.bool(forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
+        if suppressedForSwitch {
+            userDefaults.set(false, forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
+        }
+        self.launchedFromPluginSwitch = suppressedForSwitch
+        self.pendingLaunchAutoStart = userDefaults.bool(forKey: StartupPreferenceKeys.autoStartEngine) && !suppressedForSwitch
+
         let defaultInID = hardware.getDefaultDeviceID(isInput: true)
         let defaultOutID = hardware.getDefaultDeviceID(isInput: false)
 
@@ -1357,6 +1381,16 @@ public final class AudioEngineManager: ObservableObject {
 
         if autoActivate {
             activate()
+        }
+    }
+
+    /// Persists the currently active input/output device UIDs if none are saved yet.
+    public func persistCurrentDeviceSelectionsIfNeeded() {
+        if let input = selectedInputDevice, userDefaults.string(forKey: Keys.selectedInputUID) == nil {
+            userDefaults.set(input.uid, forKey: Keys.selectedInputUID)
+        }
+        if let output = selectedOutputDevice, userDefaults.string(forKey: Keys.selectedOutputUID) == nil {
+            userDefaults.set(output.uid, forKey: Keys.selectedOutputUID)
         }
     }
 
@@ -1438,6 +1472,7 @@ public final class AudioEngineManager: ObservableObject {
         }
 
         let wasRunningOrStarting = isRunning || engineState == .starting
+        pendingLaunchAutoStart = false
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
 
@@ -1447,6 +1482,7 @@ public final class AudioEngineManager: ObservableObject {
         if let loaded = pluginLoadedInProcess, loaded != plugin, let relaunch = relaunchHandler {
             selectedPlugin = plugin
             userDefaults.set(plugin.rawValue, forKey: Keys.selectedPlugin)
+            userDefaults.set(true, forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
             logger.info("Relaunching to switch from \(loaded.displayName, privacy: .public) to \(plugin.displayName, privacy: .public)")
             relaunch()
             return
@@ -1610,6 +1646,7 @@ public final class AudioEngineManager: ObservableObject {
 
     public func startEngine() {
         guard !isRunning, !engineState.isLoadingPlugin else { return }
+        cancelPendingLaunchAutoStart()
         activate()
 
         checkAndRequestMicrophoneAccess { [weak self] granted in
@@ -1629,6 +1666,7 @@ public final class AudioEngineManager: ObservableObject {
     }
 
     public func stopEngine() {
+        cancelPendingLaunchAutoStart()
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
         savePluginState()
@@ -1692,6 +1730,7 @@ public final class AudioEngineManager: ObservableObject {
         - Est. Round-Trip Latency: \(latencyText) (Plugin: \(pluginLatencyText))\(activeSampleRate.map { String(format: "\n        - Active Sample Rate: %d Hz", Int($0.rounded())) } ?? "")
         - Output Gain: \(OutputGain.formattedDB(outputGainModel.gainDB))
         - Bypassed: \(isBypassed)
+        - Startup: Full Screen=\(userDefaults.bool(forKey: StartupPreferenceKeys.openInFullScreen)), Auto-Start Engine=\(userDefaults.bool(forKey: StartupPreferenceKeys.autoStartEngine))
         \(midiManager.buildDiagnosticsSection())
         """
     }
@@ -1760,8 +1799,10 @@ public final class AudioEngineManager: ObservableObject {
         loadedPlugin = plugin
         activeUnit = unit
         if case .loadingPlugin = engineState {
-            engineState = .ready(plugin, stoppedForSwitch: stoppedFromLive)
+            engineState = .ready(plugin, stoppedForSwitch: stoppedFromLive || launchedFromPluginSwitch)
         }
+        launchedFromPluginSwitch = false
+        attemptLaunchAutoStartIfNeeded()
     }
 
     private func nextFallbackPlugin(
@@ -1824,29 +1865,57 @@ public final class AudioEngineManager: ObservableObject {
         var missingName: String? = nil
         var updatedIn = currentIn
         var updatedOut = currentOut
+        var restoredInputChannel: Int? = nil
 
-        if let curIn = currentIn {
-            if let match = freshDevices.first(where: { $0.uid == curIn.uid }) {
+        if pendingLaunchAutoStart && !wasDesiredRunning {
+            if let expectedIn = expectedLaunchInputUID,
+               let match = freshDevices.first(where: { $0.uid == expectedIn && $0.inputChannels > 0 }) {
                 updatedIn = match
+                if match.uid != currentIn?.uid, let savedCh = savedLaunchInputChannel {
+                    restoredInputChannel = min(max(0, savedCh), match.inputChannels - 1)
+                }
+            } else if let curIn = currentIn {
+                updatedIn = freshDevices.first(where: { $0.uid == curIn.uid })
+                    ?? freshDevices.first(where: { $0.inputChannels > 0 })
             } else {
-                missingName = curIn.name
                 updatedIn = freshDevices.first(where: { $0.inputChannels > 0 })
             }
-        }
 
-        if let curOut = currentOut {
-            if let match = freshDevices.first(where: { $0.uid == curOut.uid }) {
+            if let expectedOut = expectedLaunchOutputUID,
+               let match = freshDevices.first(where: { $0.uid == expectedOut && $0.outputChannels > 0 }) {
                 updatedOut = match
+            } else if let curOut = currentOut {
+                updatedOut = freshDevices.first(where: { $0.uid == curOut.uid })
+                    ?? freshDevices.first(where: { $0.outputChannels > 0 })
             } else {
-                if missingName == nil { missingName = curOut.name }
                 updatedOut = freshDevices.first(where: { $0.outputChannels > 0 })
+            }
+        } else {
+            if let curIn = currentIn {
+                if let match = freshDevices.first(where: { $0.uid == curIn.uid }) {
+                    updatedIn = match
+                } else {
+                    missingName = curIn.name
+                    updatedIn = freshDevices.first(where: { $0.inputChannels > 0 })
+                }
+            }
+
+            if let curOut = currentOut {
+                if let match = freshDevices.first(where: { $0.uid == curOut.uid }) {
+                    updatedOut = match
+                } else {
+                    if missingName == nil { missingName = curOut.name }
+                    updatedOut = freshDevices.first(where: { $0.outputChannels > 0 })
+                }
             }
         }
 
         isSuppressingDidSet = true
         selectedInputDevice = updatedIn
         selectedOutputDevice = updatedOut
-        if let dev = updatedIn, selectedInputChannel >= dev.inputChannels {
+        if let restoredInputChannel {
+            selectedInputChannel = restoredInputChannel
+        } else if let dev = updatedIn, selectedInputChannel >= dev.inputChannels {
             selectedInputChannel = max(0, dev.inputChannels - 1)
         }
         isSuppressingDidSet = false
@@ -1868,10 +1937,50 @@ public final class AudioEngineManager: ObservableObject {
         } else if wasDesiredRunning && engineStoppedUnexpectedly {
             logger.warning("Audio engine stopped unexpectedly after configuration change; reconfiguring.")
             scheduleReconfigurationIfNeeded()
+        } else if pendingLaunchAutoStart && !wasDesiredRunning {
+            attemptLaunchAutoStartIfNeeded()
         }
     }
 
     // MARK: - Private MainActor Helpers
+
+    private func cancelPendingLaunchAutoStart() {
+        guard pendingLaunchAutoStart || engineState == .waitingForSavedDevice else { return }
+        pendingLaunchAutoStart = false
+        if engineState == .waitingForSavedDevice {
+            if let loaded = loadedPlugin, activeUnit != nil {
+                engineState = .ready(loaded, stoppedForSwitch: false)
+            } else {
+                engineState = .idle
+            }
+        }
+    }
+
+    private func attemptLaunchAutoStartIfNeeded() {
+        guard pendingLaunchAutoStart else { return }
+        guard activeUnit != nil, loadedPlugin != nil, !isRunning, !isBusy else { return }
+
+        let missingExpectedInput = expectedLaunchInputUID.map { uid in
+            !availableDevices.contains(where: { $0.uid == uid && $0.inputChannels > 0 })
+        } ?? false
+        let missingExpectedOutput = expectedLaunchOutputUID.map { uid in
+            !availableDevices.contains(where: { $0.uid == uid && $0.outputChannels > 0 })
+        } ?? false
+
+        if missingExpectedInput || missingExpectedOutput || selectedInputDevice == nil || selectedOutputDevice == nil {
+            engineState = .waitingForSavedDevice
+            return
+        }
+
+        if hasAcousticFeedbackRisk {
+            pendingLaunchAutoStart = false
+            engineState = .autoStartSkipped("Auto-start skipped: built-in microphone and speaker feedback risk.")
+            return
+        }
+
+        pendingLaunchAutoStart = false
+        startEngine()
+    }
 
     private func currentSnapshot() -> RoutingSnapshot {
         RoutingSnapshot(

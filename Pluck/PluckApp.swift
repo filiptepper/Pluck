@@ -9,6 +9,7 @@ extension Notification.Name {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let manager: AudioEngineManager?
     let updateController: UpdateController?
+    let fullScreenController: LaunchFullScreenController?
 
     private static var isTesting: Bool {
         NSClassFromString("XCTestCase") != nil ||
@@ -19,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let manager = Self.isTesting ? nil : AudioEngineManager(autoActivate: false)
         self.manager = manager
         self.updateController = Self.isTesting ? nil : UpdateController(audioManager: manager)
+        self.fullScreenController = Self.isTesting ? nil : LaunchFullScreenController()
         super.init()
         manager?.relaunchHandler = { [weak self] in self?.relaunch() }
     }
@@ -108,7 +110,7 @@ struct PluckApp: App {
     var body: some Scene {
         WindowGroup {
             if let manager = appDelegate.manager {
-                ContentView(manager: manager)
+                ContentView(manager: manager, fullScreenController: appDelegate.fullScreenController)
             } else {
                 EmptyView()
             }
@@ -144,6 +146,12 @@ struct PluckApp: App {
                         NSPasteboard.general.setString(report, forType: .string)
                     }
                 }
+            }
+        }
+
+        Settings {
+            if let manager = appDelegate.manager {
+                SettingsView(manager: manager)
             }
         }
     }

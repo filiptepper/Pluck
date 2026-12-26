@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Startup settings (`Pluck → Settings…`, `⌘,`)**: independent **Open in Full Screen** (enters native macOS full screen on launch while preserving sidebar state and avoiding AU editor window-resize conflicts) and **Auto-Start Engine** (starts once the plugin finishes loading, waits and restores saved input channel if a saved audio device isn't connected yet, cancels on manual intervention, skips on built-in microphone + speaker acoustic feedback risk, stays stopped after plugin-switch relaunches, and remains launch-only on mid-session disconnects), plus startup flag reporting in Audio Diagnostics.
 - **Direct single-device duplex mode**: automatically bypasses `AudioInputCapturer` and the 512-frame `AudioRingBuffer` (~10.7 ms at 48 kHz) whenever input and output share the same non-multi-output device and sample rate, using a zero-latency in-process `InputChannelSelectAudioUnit` (supporting 1–N discrete channels with inline RMS/peak input metering) and automatic fallback to the ring buffer if duplex setup fails.
 - **`Direct` / `Buffered` audio-path badge** next to `BUFFER` with hover tooltips, accurate fractional sample-rate formatting (e.g. `44.1 kHz`), and active path reporting in Audio Diagnostics.
 

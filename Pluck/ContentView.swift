@@ -11,6 +11,7 @@ struct ContentView: View {
     private static let sidebarWidth: CGFloat = 256
 
     @ObservedObject var manager: AudioEngineManager
+    var fullScreenController: LaunchFullScreenController? = nil
 
     /// Whether the sidebar is hidden, giving the plugin editor the window's full width.
     /// Persisted so it survives relaunch.
@@ -36,6 +37,7 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: isSidebarCollapsed)
         .navigationTitle(manager.windowTitle)
         .modifier(TitleBarToolbar(isSidebarCollapsed: $isSidebarCollapsed, manager: manager))
+        .background(fullScreenAccessor)
         .onAppear {
             manager.activate()
         }
@@ -54,6 +56,14 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 isMIDIMonitorPresented = true
             }
+        }
+    }
+
+    @ViewBuilder
+    private var fullScreenAccessor: some View {
+        if let fullScreenController {
+            LaunchFullScreenAccessor(controller: fullScreenController)
+                .frame(width: 0, height: 0)
         }
     }
 
@@ -419,7 +429,10 @@ struct ContentView: View {
                 AUViewRepresentable(
                     audioUnit: unit,
                     minimumEditorSize: editorMinSize,
-                    sidebarWidth: isSidebarCollapsed ? 0 : Self.sidebarWidth + 1
+                    sidebarWidth: isSidebarCollapsed ? 0 : Self.sidebarWidth + 1,
+                    shouldSkipWindowResize: {
+                        fullScreenController?.isFullScreenTransitionOrPending ?? false
+                    }
                 )
                     .id(ObjectIdentifier(unit))
             } else if case .error(let message) = manager.engineState {
