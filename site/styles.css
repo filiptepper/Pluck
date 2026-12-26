@@ -175,6 +175,30 @@ kbd {
   text-decoration: none;
 }
 
+/* Donate Banner */
+.donate-banner {
+  background-color: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-block: 0.625rem;
+}
+
+.donate-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem 0.5rem;
+  text-align: center;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.donate-link {
+  font-weight: 600;
+  color: var(--link-color);
+  white-space: nowrap;
+}
+
 /* Hero */
 .hero {
   padding-block: 4rem 5rem;

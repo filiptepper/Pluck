@@ -22,13 +22,15 @@ Drop real PNG screenshots into `site/assets/screenshots/` using the same filenam
 - `site/assets/screenshots/audio-controls.png` (currently `1200×900`) — Audio routing, buffer size, latency readout, and VU meters
 - `site/assets/screenshots/midi-setup.png` (currently `1200×900`) — MIDI sources, Bluetooth MIDI pairing, and MIDI Monitor
 
-## Configure Custom Domain Metadata
+## Configure Custom Domain & Donate Link
 
 Once your domain is connected to Cloudflare Pages, replace `YOUR-DOMAIN.com` in:
 
 - `site/index.html` (canonical, Open Graph, and Twitter Card URLs)
 - `site/robots.txt`
 - `site/sitemap.xml`
+
+Replace `YOUR-DONATE-URL` in `site/index.html` (top nav and donate banner) with your donation link (for example, GitHub Sponsors or Ko-fi).
 
 ## Local Preview
 
