@@ -59,6 +59,10 @@ public enum MIDIDeliveryStatus: UInt8, Equatable, Sendable {
     case engineStopped = 1
     case muted = 2
     case noPluginMIDI = 3
+    case pluckControl = 4
+    case pluckAndHelix = 5
+    case learned = 6
+    case pluckConsumedRelease = 7
 
     public var label: String {
         switch self {
@@ -70,6 +74,14 @@ public enum MIDIDeliveryStatus: UInt8, Equatable, Sendable {
             return "Muted"
         case .noPluginMIDI:
             return "No plugin MIDI"
+        case .pluckControl:
+            return "Pluck"
+        case .pluckAndHelix:
+            return "Pluck + Helix"
+        case .learned:
+            return "Learned"
+        case .pluckConsumedRelease:
+            return "Pluck (release)"
         }
     }
 }
@@ -308,6 +320,31 @@ public struct MIDIRawEvent: Equatable, Sendable {
     public let sourceUniqueID: MIDIUniqueID
     public let message: MIDIMessage
     public let delivery: MIDIDeliveryStatus
+    public let matchedActionTag: UInt8
+    public let triggerIntent: MIDITriggerIntent
+    public let isLearnCapture: Bool
+
+    public init(
+        timestamp: CFAbsoluteTime,
+        origin: MIDISourceOrigin,
+        endpointRef: MIDIEndpointRef,
+        sourceUniqueID: MIDIUniqueID,
+        message: MIDIMessage,
+        delivery: MIDIDeliveryStatus,
+        matchedActionTag: UInt8 = 0,
+        triggerIntent: MIDITriggerIntent = .none,
+        isLearnCapture: Bool = false
+    ) {
+        self.timestamp = timestamp
+        self.origin = origin
+        self.endpointRef = endpointRef
+        self.sourceUniqueID = sourceUniqueID
+        self.message = message
+        self.delivery = delivery
+        self.matchedActionTag = matchedActionTag
+        self.triggerIntent = triggerIntent
+        self.isLearnCapture = isLearnCapture
+    }
 
     static let empty = MIDIRawEvent(
         timestamp: 0,
@@ -315,7 +352,10 @@ public struct MIDIRawEvent: Equatable, Sendable {
         endpointRef: 0,
         sourceUniqueID: 0,
         message: MIDIMessage(status: 0, data1: 0, data2: 0, byteCount: 0),
-        delivery: .muted
+        delivery: .muted,
+        matchedActionTag: 0,
+        triggerIntent: .none,
+        isLearnCapture: false
     )
 }
 
@@ -326,6 +366,7 @@ public struct MIDICounters: Equatable, Sendable {
     public var droppedStopped: UInt64 = 0
     public var droppedMuted: UInt64 = 0
     public var droppedNoSink: UInt64 = 0
+    public var pluckActions: UInt64 = 0
 }
 
 /// Pre-allocated, fixed-capacity MPSC ring buffer bridging concurrent CoreMIDI callbacks to the UI.
@@ -337,6 +378,7 @@ final class MIDIEventsRingBuffer: @unchecked Sendable {
     private var storage: ContiguousArray<MIDIRawEvent>
     private var writeIndex: UInt64 = 0
     private var readIndex: UInt64 = 0
+    private var hasUrgentEvent: Bool = false
     private var counters = MIDICounters()
 
     init(capacity: Int = 64) {
@@ -356,6 +398,9 @@ final class MIDIEventsRingBuffer: @unchecked Sendable {
             if writeIndex &- readIndex > UInt64(capacity) {
                 readIndex = writeIndex &- UInt64(capacity)
             }
+            if event.isLearnCapture || event.triggerIntent != .none {
+                hasUrgentEvent = true
+            }
             counters.received &+= 1
             switch event.delivery {
             case .forwarded:
@@ -366,7 +411,24 @@ final class MIDIEventsRingBuffer: @unchecked Sendable {
                 counters.droppedMuted &+= 1
             case .noPluginMIDI:
                 counters.droppedNoSink &+= 1
+            case .pluckControl:
+                counters.pluckActions &+= 1
+            case .pluckAndHelix:
+                counters.pluckActions &+= 1
+                counters.forwarded &+= 1
+            case .learned, .pluckConsumedRelease:
+                break
             }
+        }
+    }
+
+    /// Returns and clears whether a Learn capture or Pluck action event is queued so the UI
+    /// can bypass the 50 ms expression-pedal throttle and respond immediately.
+    func takeHasUrgentEvent() -> Bool {
+        lock.withLock {
+            let urgent = hasUrgentEvent
+            hasUrgentEvent = false
+            return urgent
         }
     }
 
@@ -383,6 +445,7 @@ final class MIDIEventsRingBuffer: @unchecked Sendable {
                 output.append(storage[slot])
             }
             readIndex = writeIndex
+            hasUrgentEvent = false
         }
     }
 
@@ -571,6 +634,7 @@ public final class SystemMIDIHardware: MIDIHardwareProviding, @unchecked Sendabl
                 let status = MIDIPortConnectSource(inputPortRef, source.endpointRef, refCon)
                 if status == noErr {
                     connectedEndpoints[source.endpointRef] = source.uniqueID
+                    logger.info("Connected MIDI source '\(source.name, privacy: .public)' (uid=\(source.uniqueID)).")
                 } else {
                     logger.warning("Failed to connect MIDI source '\(source.name, privacy: .public)' (\(status)).")
                 }

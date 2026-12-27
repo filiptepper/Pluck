@@ -156,7 +156,12 @@ struct OutputVolumeButton: View {
         OutputGain.isBoosted(gainModel.gainDB)
     }
 
+    private var isMuted: Bool {
+        OutputGain.isMuted(gainModel.gainDB)
+    }
+
     private var foregroundColor: Color {
+        if isMuted { return .red }
         if isBoosted { return .orange }
         return (isHovering || isPopoverPresented) ? .primary : .secondary
     }
@@ -168,7 +173,10 @@ struct OutputVolumeButton: View {
             HStack(spacing: 4) {
                 Image(systemName: iconName)
                     .font(.system(size: 13, weight: .regular))
-                if let badge = badgeText {
+                if isMuted {
+                    Text("Muted")
+                        .font(.system(size: 11, weight: .semibold))
+                } else if let badge = badgeText {
                     Text(badge)
                         .font(.system(size: 11, weight: isBoosted ? .semibold : .medium, design: .monospaced))
                 }
@@ -177,7 +185,7 @@ struct OutputVolumeButton: View {
         }
         .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering,
                                             isSelected: isPopoverPresented,
-                                            width: badgeText == nil ? 30 : nil))
+                                            width: (!isMuted && badgeText == nil) ? 30 : nil))
         .modifier(TitleBarHoverTooltip(
             title: "Output Gain (\(OutputGain.formattedDB(gainModel.gainDB)))",
             shortcut: ["⌥", "⌘", "↑↓"],
@@ -223,7 +231,16 @@ private struct OutputVolumePopover: View {
 
                 Text(OutputGain.formattedDB(gainModel.gainDB))
                     .font(.system(.callout, design: .monospaced).weight(.semibold))
-                    .foregroundColor(isBoosted ? .orange : .primary)
+                    .foregroundColor(gainModel.isMuted ? .red : (isBoosted ? .orange : .primary))
+
+                Button(gainModel.isMuted ? "Unmute" : "Mute") {
+                    gainModel.toggleMute()
+                }
+                .controlSize(.small)
+                .tint(gainModel.isMuted ? .red : nil)
+                .help(gainModel.isMuted
+                    ? "Restore previous output gain level"
+                    : "Click-free output mute (keeps engine and Helix MIDI running)")
 
                 Button("0 dB") {
                     gainModel.reset()
@@ -393,7 +410,7 @@ struct CPUMeterButton: View {
 
 /// Borderless title-bar button style: no bezel, just a rounded highlight on hover and press,
 /// and a steady one while selected.
-private struct FlatToolbarButtonStyle: ButtonStyle {
+struct FlatToolbarButtonStyle: ButtonStyle {
     /// Whether to draw the hover highlight.
     var isHighlighted: Bool
     /// Whether the button shows a selected state, like the active segment of a picker.
@@ -423,7 +440,7 @@ private struct FlatToolbarButtonStyle: ButtonStyle {
 
 /// Hover tracking plus the quick, styled tooltip shared by the title-bar buttons: the tooltip
 /// appears 150 ms after the pointer rests on the button, instead of after the system delay.
-private struct TitleBarHoverTooltip: ViewModifier {
+struct TitleBarHoverTooltip: ViewModifier {
     let title: String
     let shortcut: [String]
     @Binding var isHovering: Bool

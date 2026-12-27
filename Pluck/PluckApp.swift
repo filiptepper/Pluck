@@ -1,16 +1,13 @@
 import SwiftUI
 import AppKit
 
-extension Notification.Name {
-    static let pluckOpenMIDIMonitor = Notification.Name("pl.tepper.pluck.openMIDIMonitor")
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let manager: AudioEngineManager?
     let updateController: UpdateController?
     let fullScreenController: LaunchFullScreenController?
     let donationPromptController: DonationPromptController?
+    let midiPanelController: MIDIPanelController?
 
     private static var isTesting: Bool {
         NSClassFromString("XCTestCase") != nil ||
@@ -20,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         let manager = Self.isTesting ? nil : AudioEngineManager(autoActivate: false)
         let fullScreenController = Self.isTesting ? nil : LaunchFullScreenController()
+        let midiPanelController = Self.isTesting ? nil : MIDIPanelController()
         self.manager = manager
         self.updateController = Self.isTesting ? nil : UpdateController(audioManager: manager)
         self.fullScreenController = fullScreenController
@@ -28,7 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 fullScreenController?.isFullScreenTransitionOrPending ?? false
             }
         )
+        self.midiPanelController = midiPanelController
         super.init()
+        if let manager {
+            midiPanelController?.configure(manager: manager, fullScreenController: fullScreenController)
+        }
         manager?.relaunchHandler = { [weak self] in self?.relaunch() }
     }
 
@@ -63,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        midiPanelController?.close()
         manager?.stopEngineSynchronouslyForTermination()
     }
 
@@ -121,7 +124,8 @@ struct PluckApp: App {
                 ContentView(
                     manager: manager,
                     fullScreenController: appDelegate.fullScreenController,
-                    donationPromptController: appDelegate.donationPromptController
+                    donationPromptController: appDelegate.donationPromptController,
+                    midiPanelController: appDelegate.midiPanelController
                 )
             } else {
                 EmptyView()
@@ -155,7 +159,7 @@ struct PluckApp: App {
             // working while the sidebar is collapsed.
             CommandMenu("Engine") {
                 if let manager = appDelegate.manager {
-                    EngineMenuItems(manager: manager)
+                    EngineMenuItems(manager: manager, midiPanelController: appDelegate.midiPanelController)
                 }
             }
             CommandGroup(after: .help) {
@@ -188,10 +192,11 @@ struct SidebarToggleMenuItem: View {
     }
 }
 
-/// Engine menu items: start/stop (⌃Space) and panic (⌘.). They are menu commands so the
-/// shortcuts work regardless of what is visible in the window.
+/// Engine menu items: start/stop (⌃Space), output gain, MIDI panel (⇧⌘M), and panic (⌘.).
+/// They are menu commands so the shortcuts work regardless of what is visible in the window.
 struct EngineMenuItems: View {
     @ObservedObject var manager: AudioEngineManager
+    var midiPanelController: MIDIPanelController? = nil
 
     var body: some View {
         Button(manager.isRunning ? "Stop Engine" : "Start Engine") {
@@ -210,9 +215,10 @@ struct EngineMenuItems: View {
 
         Divider()
 
-        Button("MIDI Monitor…") {
-            NotificationCenter.default.post(name: .pluckOpenMIDIMonitor, object: nil)
+        Button("MIDI…") {
+            midiPanelController?.toggle()
         }
+        .keyboardShortcut("m", modifiers: [.command, .shift])
 
         Button("Bluetooth MIDI…") {
             manager.midiManager.showBluetoothMIDIWindow()
@@ -220,7 +226,7 @@ struct EngineMenuItems: View {
 
         Divider()
 
-        Button("Panic (Mute All)") {
+        Button("Panic (Stop & Mute All)") {
             manager.stopEngine()
         }
         .keyboardShortcut(".", modifiers: [.command])
@@ -232,6 +238,10 @@ private struct OutputGainMenuItems: View {
     @ObservedObject var gainModel: OutputGainModel
 
     var body: some View {
+        Button(gainModel.isMuted ? "Unmute Output" : "Mute Output") {
+            gainModel.toggleMute()
+        }
+
         Button("Increase Output Gain") {
             gainModel.increase()
         }

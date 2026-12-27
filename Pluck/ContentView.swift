@@ -13,11 +13,11 @@ struct ContentView: View {
     @ObservedObject var manager: AudioEngineManager
     var fullScreenController: LaunchFullScreenController? = nil
     var donationPromptController: DonationPromptController? = nil
+    var midiPanelController: MIDIPanelController? = nil
 
     /// Whether the sidebar is hidden, giving the plugin editor the window's full width.
     /// Persisted so it survives relaunch.
     @AppStorage(ContentView.sidebarCollapsedKey) private var isSidebarCollapsed = false
-    @State private var isMIDIMonitorPresented = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -37,7 +37,11 @@ struct ContentView: View {
         .frame(minWidth: minWindowWidth, idealWidth: 1580, maxWidth: .infinity, minHeight: editorMinSize.height, idealHeight: 760, maxHeight: .infinity)
         .animation(.easeInOut(duration: 0.2), value: isSidebarCollapsed)
         .navigationTitle(manager.windowTitle)
-        .modifier(TitleBarToolbar(isSidebarCollapsed: $isSidebarCollapsed, manager: manager))
+        .modifier(TitleBarToolbar(
+            isSidebarCollapsed: $isSidebarCollapsed,
+            manager: manager,
+            midiPanelController: midiPanelController
+        ))
         .background(
             ZStack {
                 fullScreenAccessor
@@ -45,22 +49,88 @@ struct ContentView: View {
             }
         )
         .onAppear {
+            wirePluckMIDIActions()
             manager.activate()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .pluckOpenMIDIMonitor)) { _ in
-            guard isSidebarCollapsed else {
-                isMIDIMonitorPresented = true
-                return
-            }
-            // Show the sidebar without the slide animation so the popover anchors to its
-            // final position, then present on the next run-loop pass after layout.
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                isSidebarCollapsed = false
-            }
-            DispatchQueue.main.async {
-                isMIDIMonitorPresented = true
+    }
+
+    private func setSidebarCollapsedWithoutAnimation(_ collapsed: Bool) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            isSidebarCollapsed = collapsed
+        }
+    }
+
+    private func wirePluckMIDIActions() {
+        fullScreenController?.onFullScreenExited = {
+            fullScreenController?.handleManualFullScreenExit(setSidebarCollapsed: setSidebarCollapsedWithoutAnimation)
+        }
+        manager.midiManager.onPluckAction = { action, intent in
+            switch action {
+            case .mute:
+                switch intent {
+                case .toggle:
+                    manager.outputGainModel.toggleMute()
+                case .setOn:
+                    manager.outputGainModel.setMuted(true)
+                case .setOff:
+                    manager.outputGainModel.setMuted(false)
+                case .none:
+                    break
+                }
+            case .fullScreenHelix:
+                guard let fullScreenController else { return }
+                switch intent {
+                case .toggle:
+                    fullScreenController.toggleFullScreenHelix(
+                        isSidebarCollapsed: isSidebarCollapsed,
+                        setSidebarCollapsed: setSidebarCollapsedWithoutAnimation
+                    )
+                case .setOn:
+                    fullScreenController.setFullScreenHelix(
+                        true,
+                        isSidebarCollapsed: isSidebarCollapsed,
+                        setSidebarCollapsed: setSidebarCollapsedWithoutAnimation
+                    )
+                case .setOff:
+                    fullScreenController.setFullScreenHelix(
+                        false,
+                        isSidebarCollapsed: isSidebarCollapsed,
+                        setSidebarCollapsed: setSidebarCollapsedWithoutAnimation
+                    )
+                case .none:
+                    break
+                }
+            case .toggleEngine:
+                switch intent {
+                case .toggle:
+                    guard !manager.isBusy && manager.hasAnySupportedPlugin else { return }
+                    if manager.isRunning {
+                        manager.stopEngine()
+                    } else {
+                        manager.startEngine()
+                    }
+                case .setOn:
+                    guard !manager.isBusy && manager.hasAnySupportedPlugin && !manager.isRunning else { return }
+                    manager.startEngine()
+                case .setOff:
+                    guard manager.isRunning else { return }
+                    manager.stopEngine()
+                case .none:
+                    break
+                }
+            case .bypassPlugin:
+                switch intent {
+                case .toggle:
+                    manager.isBypassed.toggle()
+                case .setOn:
+                    manager.isBypassed = true
+                case .setOff:
+                    manager.isBypassed = false
+                case .none:
+                    break
+                }
             }
         }
     }
@@ -153,7 +223,7 @@ struct ContentView: View {
                     Button(action: {
                         manager.stopEngine()
                     }) {
-                        Text("Mute")
+                        Text("Panic")
                             .font(.system(size: 11, weight: .bold))
                             .padding(.horizontal, 8)
                             .frame(height: 28)
@@ -167,7 +237,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(PlainButtonStyle())
                     // ⌘. lives in the Engine menu so it still works while the sidebar is collapsed.
-                    .help("Stop the engine and mute all audio (⌘.)")
+                    .help("Panic: stop the engine and mute all audio (⌘.)")
                     .accessibilityLabel("Panic: Immediately Stop Engine and Mute All Audio")
                 }
 
@@ -230,15 +300,6 @@ struct ContentView: View {
 
                 // Isolated 30 Hz Studio VU Meters
                 LevelMeterView(model: manager.meterModel)
-
-                // Compact 1-Row MIDI Selector & Activity Pill
-                MIDIControlView(
-                    midiManager: manager.midiManager,
-                    isEngineRunning: manager.isRunning,
-                    canStartEngine: !manager.isBusy && manager.hasAnySupportedPlugin,
-                    onStartEngine: { manager.startEngine() },
-                    isMonitorPresented: $isMIDIMonitorPresented
-                )
 
                 // Audio Routing Section
                 Rectangle()
@@ -505,12 +566,13 @@ struct ContentView: View {
     }
 }
 
-/// Puts the sidebar, engine, and output gain controls, and the plugin switcher when both plugins
-/// are installed, in the window's title bar, without the Liquid Glass capsule that macOS 26 and
-/// later draw behind toolbar items, so the buttons stay flat.
+/// Puts the sidebar, engine, and output gain controls, the plugin switcher when both plugins
+/// are installed, and the calm MIDI status pill in the window's title bar, without the Liquid
+/// Glass capsule that macOS 26 and later draw behind toolbar items, so the buttons stay flat.
 private struct TitleBarToolbar: ViewModifier {
     @Binding var isSidebarCollapsed: Bool
     @ObservedObject var manager: AudioEngineManager
+    var midiPanelController: MIDIPanelController?
 
     func body(content: Content) -> some View {
         // Toolbar builders can't branch on availability before macOS 13, so branch here.
@@ -520,14 +582,14 @@ private struct TitleBarToolbar: ViewModifier {
                     .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { pluginSwitcher }
                     .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .primaryAction) { cpuMeter }
+                ToolbarItemGroup(placement: .primaryAction) { trailingItems }
                     .sharedBackgroundVisibility(.hidden)
             }
         } else {
             content.toolbar {
                 ToolbarItemGroup(placement: .navigation) { buttons }
                 ToolbarItem(placement: .principal) { pluginSwitcher }
-                ToolbarItem(placement: .primaryAction) { cpuMeter }
+                ToolbarItemGroup(placement: .primaryAction) { trailingItems }
             }
         }
     }
@@ -549,7 +611,22 @@ private struct TitleBarToolbar: ViewModifier {
         }
     }
 
+    @ViewBuilder private var trailingItems: some View {
+        midiPill
+        cpuMeter
+    }
+
     @ViewBuilder private var cpuMeter: some View {
         CPUMeterButton(model: manager.cpuMeterModel)
+    }
+
+    @ViewBuilder private var midiPill: some View {
+        if let midiPanelController {
+            TitleBarMIDIPill(
+                midiManager: manager.midiManager,
+                panelController: midiPanelController,
+                isEngineRunning: manager.isRunning
+            )
+        }
     }
 }

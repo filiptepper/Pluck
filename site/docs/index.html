@@ -144,31 +144,44 @@
             <li><strong>VU Meters</strong>: 30 Hz thread-safe input and output meters with RMS/peak readout.</li>
             <li><strong>CPU / Audio DSP Load Meter</strong>: compact meter on the right side of the title bar (always visible when the sidebar is collapsed) showing real-time render load as a percentage of your buffer budget. Shifts from green (&lt;70%) to orange (70–89%) to red (≥90% or after an overload), and dims to <code>—</code> when stopped so the layout stays fixed. Hover for average, peak, buffer budget (ms), and overload count; click while running to reset the latched peak and overload counter.</li>
             <li><strong>Bypass</strong>: bypasses plugin DSP processing so your dry signal passes through. MIDI forwarding stays active while bypassed so you can queue preset or snapshot changes silently.</li>
-            <li><strong>Mute / Panic</strong> (<kbd>⌘</kbd> <kbd>.</kbd>): immediately stops the audio engine and mutes all output.</li>
+            <li><strong>Output Mute</strong>: click-free post-Helix digital mute in the Output Gain popover, <strong>Engine</strong> menu, and MIDI Learn. Keeps the audio engine and Helix MIDI active, and restores your previous dB level on unmute (never persisted muted across relaunches).</li>
+            <li><strong>Panic</strong> (<kbd>⌘</kbd> <kbd>.</kbd>): immediately stops the audio engine and mutes all output.</li>
           </ul>
         </section>
 
         <section id="midi" class="docs-section">
           <h2>MIDI &amp; Bluetooth MIDI</h2>
-          <p>Pluck forwards MIDI 1.0 Channel Voice messages directly to Helix Native and Helix Stadium Native with real-time delivery. Plug in a USB or 5-pin MIDI foot controller and it works with zero setup.</p>
+          <p>Pluck forwards MIDI 1.0 Channel Voice messages directly to Helix Native and Helix Stadium Native with real-time delivery, and lets you map foot switches to control Pluck itself via <strong>MIDI Learn</strong>. Click the calm <strong>MIDI</strong> pill on the right side of the title bar (or press <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>M</kbd> / <strong>Engine → MIDI…</strong>) to open the non-blocking floating MIDI panel — it stays open while you edit Helix and works over native macOS Full Screen.</p>
 
-          <h3>MIDI Source Picker</h3>
+          <h3>MIDI Source Picker &amp; Overflow Menu</h3>
           <ul>
             <li><strong>All Devices</strong> <em>(default)</em>: listens to every connected hardware/Bluetooth CoreMIDI source plus the virtual <code>Pluck</code> port.</li>
-            <li><strong>Pluck (Virtual)</strong>: receives MIDI only from other macOS apps (DAWs, backing-track players, Stream Deck) sent to the <code>Pluck</code> destination—no macOS IAC Driver setup needed.</li>
+            <li><strong>Pluck (Virtual Only)</strong>: receives MIDI only from other macOS apps (DAWs, backing-track players, Stream Deck) sent to the <code>Pluck</code> destination—no macOS IAC Driver setup needed.</li>
             <li><strong>Specific device</strong>: locks onto one CoreMIDI display name (for example, <code>Scarlett 4i4 USB Port 1</code>). If unplugged, it stays selected as <code>(Disconnected)</code> and reconnects automatically when plugged back in.</li>
-            <li><strong>Off</strong>: ignores all hardware and virtual MIDI inputs.</li>
+            <li><strong>Off</strong>: ignores all hardware and virtual MIDI inputs (including Pluck Control mappings).</li>
+            <li><strong>⋯ Menu</strong>: shows connected device status, <strong>Audio MIDI Setup…</strong>, <strong>Reset to Defaults</strong>, and <strong>Clear All Mappings</strong>.</li>
           </ul>
 
           <h3>Bluetooth MIDI Pairing</h3>
-          <p>Open <strong>Engine → Bluetooth MIDI…</strong> (or click <strong>Bluetooth MIDI…</strong> inside the MIDI Monitor) to launch Apple's native wireless MIDI pairing window for pedals like the M-VAVE Chocolate, XSONIC Airstep, Hotone Ampero Control, or Boss EV-1-WL. macOS asks for Bluetooth permission only the first time you open this window.</p>
+          <p>Click the blue Bluetooth icon button in the MIDI panel header (or choose <strong>Engine → Bluetooth MIDI…</strong>) to launch Apple's native wireless MIDI pairing window for pedals like the M-VAVE Chocolate, XSONIC Airstep, Hotone Ampero Control, or Boss EV-1-WL. macOS asks for Bluetooth permission only the first time you open this window.</p>
 
-          <h3>Activity LED &amp; MIDI Monitor</h3>
-          <p>Click the MIDI readout pill in the sidebar (or choose <strong>Engine → MIDI Monitor…</strong>) to inspect incoming messages:</p>
+          <h3>Pluck Control (MIDI Learn)</h3>
+          <p>Open the <strong>Pluck Control</strong> tab to assign MIDI CC, Note, or Program Change messages to Pluck itself. Fresh installs pre-load non-conflicting MIDI 1.0 Undefined CCs on Channel 1 (Toggle, consumed):</p>
+          <ul>
+            <li><strong>Mute</strong> (<code>Ch 1 · CC 102</code>): toggles click-free post-Helix output mute without stopping the engine or Helix MIDI.</li>
+            <li><strong>Full-Screen Helix</strong> (<code>Ch 1 · CC 103</code>): toggles native macOS Full Screen and collapses the sidebar together, restoring your previous sidebar state when exiting.</li>
+            <li><strong>Start / Stop Engine</strong> (<code>Ch 1 · CC 104</code>): starts or stops audio even when the engine is currently stopped.</li>
+            <li><strong>Bypass Plugin</strong> (<code>Ch 1 · CC 105</code>): toggles Helix DSP bypass.</li>
+          </ul>
+          <p>Click <strong>Learn</strong> and press a pedal (press <kbd>Esc</kbd> to cancel; re-learning an already-assigned message automatically moves it with a notice). Each mapping defaults to <strong>Toggle</strong> (triggers on any CC value <code>0–127</code>, including single-shot <code>CC = 0</code> Bluetooth controllers like FootCtrlPlus / M-VAVE Chocolate) and consumes the message so Helix does not react accidentally. Switch CC bindings to <strong>Press ≥ 64</strong> to ignore momentary <code>0</code> releases, <strong>Follow</strong> / <strong>Hold</strong> for latching or momentary hold pedals, or enable <strong>Also → Helix</strong> to forward the same message to Helix too. Clearing all mappings stays empty across relaunches; use <strong>⋯ → Reset to Defaults</strong> to restore <code>CC 102–105</code>.</p>
+
+          <h3>Activity LED, Monitor &amp; Log Export</h3>
+          <p>The title-bar MIDI pill keeps a steady <code>MIDI</code> label during playing (showing persistent text only for <code>Off</code>, <code>Disconnected</code>, or <code>Learning…</code>) and blinks its LED:</p>
           <ul>
             <li><span class="docs-badge docs-badge-green">Green</span> blinks when a message is forwarded to the running audio engine.</li>
+            <li><span class="docs-badge">Blue</span> blinks when a message triggers a mapped Pluck action or completes MIDI Learn.</li>
             <li><span class="docs-badge docs-badge-amber">Amber</span> blinks when a message arrives while the engine is stopped. Start the engine so Helix accepts MIDI.</li>
-            <li><strong>Rolling log &amp; Test MIDI</strong>: shows the last 50 decoded events with Helix hints, <strong>Clear</strong> / <strong>Copy Log</strong> buttons, and a <strong>Test MIDI</strong> bar with <strong>Prev Snapshot</strong> (<code>CC 69 = 9</code>), <strong>Next Snapshot</strong> (<code>CC 69 = 8</code>), and custom Channel / CC / PC senders.</li>
+            <li><strong>Rolling log, Export &amp; Test MIDI</strong>: the <strong>Monitor</strong> tab shows the last 50 decoded events with Helix hints and delivery badges (<code>Forwarded</code>, <code>Pluck: Mute</code>, <code>Pluck + Helix</code>, etc.), <strong>Clear</strong> / <strong>Copy</strong> / <strong>Export .txt…</strong> buttons, and a single-row <strong>Test MIDI</strong> bar (<code>◀ Snap</code>, <code>▶ Snap</code>, and custom Channel / CC / PC sender). Custom <strong>Send</strong> also triggers mapped Pluck Control bindings, including while the engine is stopped (defaults to <code>CC 102 = 127</code>; Toggle bindings trigger on any value <code>0–127</code>, while <strong>Press ≥ 64</strong> requires <code>≥ 64</code>).</li>
           </ul>
 
           <h3>Helix MIDI Reference</h3>
@@ -269,6 +282,10 @@
                 <tr>
                   <td><kbd>⌘</kbd> <kbd>B</kbd></td>
                   <td>Show or hide the controls sidebar (remembered across launches).</td>
+                </tr>
+                <tr>
+                  <td><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>M</kbd></td>
+                  <td>Show or hide the floating MIDI panel.</td>
                 </tr>
                 <tr>
                   <td><kbd>⌘</kbd> <kbd>,</kbd></td>

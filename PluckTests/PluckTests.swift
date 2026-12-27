@@ -3373,6 +3373,430 @@ final class PluckTests: XCTestCase {
         XCTAssertTrue(manager.buildDiagnosticsReport().contains("Audio DSP Load: Inactive"))
     }
 
+    // MARK: - Output Mute, Pluck MIDI Control, Learn, Log Export & Full-Screen Helix
+
+    @MainActor
+    func testOutputGainMuteToggleRestoresPreviousLevelAndNeverPersistsMute() {
+        let defaults = makeIsolatedDefaults()
+        let model = OutputGainModel(userDefaults: defaults)
+        var observed: [Float] = []
+        model.onGainChanged = { observed.append($0) }
+
+        model.setGainDB(-6.5, persist: true)
+        XCTAssertFalse(model.isMuted)
+        XCTAssertEqual(defaults.double(forKey: OutputGainModel.storageKey), -6.5, accuracy: 0.05)
+
+        model.toggleMute()
+        XCTAssertTrue(model.isMuted)
+        XCTAssertTrue(OutputGain.isMuted(model.gainDB))
+        // Mute must never overwrite the saved non-muted gain level.
+        XCTAssertEqual(defaults.double(forKey: OutputGainModel.storageKey), -6.5, accuracy: 0.05)
+
+        model.toggleMute()
+        XCTAssertFalse(model.isMuted)
+        XCTAssertEqual(model.gainDB, -6.5, accuracy: 0.05)
+
+        model.setMuted(true)
+        XCTAssertTrue(model.isMuted)
+        model.setMuted(true) // idempotent
+        XCTAssertEqual(observed.last, OutputGain.mutedDB)
+        model.setMuted(false)
+        XCTAssertEqual(model.gainDB, -6.5, accuracy: 0.05)
+
+        // Fresh launch after mute restores the last non-muted level.
+        model.setMuted(true)
+        let relaunched = OutputGainModel(userDefaults: defaults)
+        XCTAssertFalse(relaunched.isMuted)
+        XCTAssertEqual(relaunched.gainDB, -6.5, accuracy: 0.05)
+    }
+
+    func testMIDIControlBindingLearnCandidateMatchingAndTriggerModes() {
+        // Any CC value (including 0, used by FootCtrlPlus / M-VAVE Chocolate) is learnable and triggers Toggle.
+        let ccPress = MIDIMessage.controlChange(channel: 3, controller: 20, value: 127)
+        let ccZero = MIDIMessage.controlChange(channel: 3, controller: 20, value: 0)
+        var ccBinding = MIDIControlBinding.fromLearnCandidate(ccZero)
+        XCTAssertEqual(ccBinding?.channel, 3)
+        XCTAssertEqual(ccBinding?.kind, .controlChange)
+        XCTAssertEqual(ccBinding?.number, 20)
+        XCTAssertEqual(ccBinding?.triggerMode, .toggle)
+        XCTAssertEqual(ccBinding?.passThroughToHelix, false)
+        XCTAssertEqual(ccBinding?.displayLabel, "Ch 3 · CC 20")
+
+        // Toggle triggers on any CC value (0...127) on the matching channel.
+        XCTAssertEqual(ccBinding?.evaluate(ccPress), .toggle)
+        XCTAssertEqual(ccBinding?.evaluate(ccZero), .toggle)
+        XCTAssertEqual(ccBinding?.evaluate(.controlChange(channel: 3, controller: 20, value: 63)), .toggle)
+        XCTAssertEqual(ccBinding?.evaluate(.controlChange(channel: 4, controller: 20, value: 127)), MIDITriggerIntent.none)
+
+        // Press >= 64 (toggleHigh) ignores momentary low/0 releases.
+        ccBinding?.triggerMode = .toggleHigh
+        XCTAssertEqual(ccBinding?.evaluate(ccPress), .toggle)
+        XCTAssertEqual(ccBinding?.evaluate(ccZero), MIDITriggerIntent.none)
+        XCTAssertEqual(ccBinding?.evaluate(.controlChange(channel: 3, controller: 20, value: 63)), MIDITriggerIntent.none)
+
+        // Follow maps >= 64 to setOn and < 64 to setOff.
+        ccBinding?.triggerMode = .follow
+        XCTAssertEqual(ccBinding?.evaluate(ccPress), .setOn)
+        XCTAssertEqual(ccBinding?.evaluate(ccZero), .setOff)
+
+        // Note On vel > 0 is learnable; Note Off and Note On vel 0 are releases.
+        let noteOn = MIDIMessage(status: 0x90, data1: 60, data2: 100, byteCount: 3)
+        let noteOff = MIDIMessage(status: 0x80, data1: 60, data2: 0, byteCount: 3)
+        let noteOnZero = MIDIMessage(status: 0x90, data1: 60, data2: 0, byteCount: 3)
+        XCTAssertNil(MIDIControlBinding.fromLearnCandidate(noteOff))
+        XCTAssertNil(MIDIControlBinding.fromLearnCandidate(noteOnZero))
+
+        var noteBinding = MIDIControlBinding.fromLearnCandidate(noteOn)
+        XCTAssertEqual(noteBinding?.displayLabel, "Ch 1 · Note C4")
+        XCTAssertEqual(noteBinding?.evaluate(noteOn), .toggle)
+        XCTAssertEqual(noteBinding?.evaluate(noteOff), MIDITriggerIntent.none)
+        noteBinding?.triggerMode = .follow
+        XCTAssertEqual(noteBinding?.evaluate(noteOn), .setOn)
+        XCTAssertEqual(noteBinding?.evaluate(noteOnZero), .setOff)
+        XCTAssertEqual(noteBinding?.evaluate(noteOff), .setOff)
+
+        // PC is always toggle.
+        let pc = MIDIMessage.programChange(channel: 2, program: 4)
+        let pcBinding = MIDIControlBinding.fromLearnCandidate(pc)
+        XCTAssertEqual(pcBinding?.displayLabel, "Ch 2 · PC 4")
+        XCTAssertEqual(pcBinding?.evaluate(pc), .toggle)
+
+        // Pitch bend / pressure are not learnable.
+        XCTAssertNil(MIDIControlBinding.fromLearnCandidate(MIDIMessage(status: 0xE0, data1: 0, data2: 64, byteCount: 3)))
+        XCTAssertNil(MIDIControlBinding.fromLearnCandidate(MIDIMessage(status: 0xD0, data1: 42, data2: 0, byteCount: 2)))
+    }
+
+    @MainActor
+    func testMIDIPluckControlConsumesByDefaultPassThroughAndWorksWhileStopped() async {
+        let defaults = makeIsolatedDefaults()
+        let hw = MockMIDIHardware()
+        let pedal = MIDISource(endpointRef: 11, uniqueID: 111, name: "Test Pedal")
+        hw.simulateSetupChanged(newSources: [pedal])
+
+        let manager = MIDIManager(hardware: hw, userDefaults: defaults)
+        var triggered: [(PluckMIDIAction, MIDITriggerIntent)] = []
+        manager.onPluckAction = { action, intent in
+            triggered.append((action, intent))
+        }
+
+        let lock = UnfairLock()
+        var forwardedToHelix: [[UInt8]] = []
+        let scheduleBlock: AUScheduleMIDIEventBlock = { _, _, length, bytesPtr in
+            let bytes = Array(UnsafeBufferPointer(start: bytesPtr, count: length))
+            lock.withLock { forwardedToHelix.append(bytes) }
+        }
+
+        manager.activate()
+        manager.attachAudioUnitSink(scheduleBlock)
+
+        // Map CC 20 (Press >= 64, consume by default) to Mute, CC 21 (pass through) to Bypass.
+        manager.setBinding(MIDIControlBinding(channel: 1, kind: .controlChange, number: 20, triggerMode: .toggleHigh, passThroughToHelix: false), for: .mute)
+        manager.setBinding(MIDIControlBinding(channel: 1, kind: .controlChange, number: 21, triggerMode: .toggle, passThroughToHelix: true), for: .bypassPlugin)
+
+        // Consumed press + release must trigger Mute once, never hit Helix, and show the ignored release in Monitor.
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 20, value: 127))
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 20, value: 0))
+        await waitUntil { triggered.count == 1 && manager.activityModel.recentEvents.count >= 2 }
+        XCTAssertEqual(triggered[0].0, .mute)
+        XCTAssertEqual(triggered[0].1, .toggle)
+        XCTAssertTrue(lock.withLock { forwardedToHelix.isEmpty })
+        XCTAssertEqual(manager.activityModel.recentEvents.first?.deliveryBadgeLabel, "Ignored: Mute (val < 64)")
+        XCTAssertEqual(manager.activityModel.recentEvents.dropFirst().first?.deliveryBadgeLabel, "Pluck: Mute")
+
+        // Pass-through triggers Pluck AND forwards to Helix.
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 21, value: 127))
+        await waitUntil { triggered.count == 2 }
+        XCTAssertEqual(triggered[1].0, .bypassPlugin)
+        XCTAssertEqual(lock.withLock { forwardedToHelix.count }, 1)
+        XCTAssertEqual(manager.activityModel.recentEvents.first?.deliveryBadgeLabel, "Pluck + Helix")
+
+        // Works even when audio engine is stopped.
+        manager.detachAudioUnitSink()
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 20, value: 127))
+        await waitUntil { triggered.count == 3 }
+        XCTAssertEqual(triggered[2].0, .mute)
+
+        // Blocked when global MIDI input is Off.
+        manager.selection = .off
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 20, value: 127))
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(triggered.count, 3)
+
+        // Test sender triggers mapped Pluck Control actions even when the engine is stopped.
+        manager.selection = .allDevices
+        let testPluckStatus = manager.sendTestMessage(.controlChange(channel: 1, controller: 20, value: 127))
+        XCTAssertEqual(testPluckStatus, .pluckControl)
+        XCTAssertEqual(triggered.count, 4)
+        XCTAssertEqual(triggered[3].0, .mute)
+        XCTAssertEqual(lock.withLock { forwardedToHelix.count }, 1)
+
+        // Unmapped test sender message forwards straight to Helix when running.
+        manager.attachAudioUnitSink(scheduleBlock)
+        let testHelixStatus = manager.sendTestMessage(.controlChange(channel: 1, controller: 69, value: 8))
+        XCTAssertEqual(testHelixStatus, .forwarded)
+        XCTAssertEqual(triggered.count, 4)
+        XCTAssertEqual(lock.withLock { forwardedToHelix.count }, 2)
+
+        manager.stop()
+    }
+
+    @MainActor
+    func testMIDILearnCaptureDuplicateReassignmentAndPersistence() async {
+        let defaults = makeIsolatedDefaults()
+        let hw = MockMIDIHardware()
+        let pedal = MIDISource(endpointRef: 12, uniqueID: 222, name: "Learn Pedal")
+        hw.simulateSetupChanged(newSources: [pedal])
+
+        let manager = MIDIManager(hardware: hw, userDefaults: defaults)
+        var forwardedCount = 0
+        let lock = UnfairLock()
+        manager.activate()
+        manager.attachAudioUnitSink { _, _, _, _ in
+            lock.withLock { forwardedCount += 1 }
+        }
+
+        // Start Learn for Mute; Note Off release is ignored, CC 25 = 127 is captured without forwarding.
+        manager.beginLearn(for: .mute)
+        XCTAssertEqual(manager.learningAction, .mute)
+        hw.simulateHardwareMessage(from: pedal, message: MIDIMessage(status: 0x81, data1: 60, data2: 0, byteCount: 3))
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 2, controller: 25, value: 127))
+        await waitUntil { manager.learningAction == nil }
+        XCTAssertEqual(manager.controlMappings[.mute]?.displayLabel, "Ch 2 · CC 25")
+        XCTAssertEqual(lock.withLock { forwardedCount }, 0)
+        XCTAssertNil(manager.learnReassignedNotice)
+
+        // Re-learn the same message onto Full-Screen Helix: automatically reassigns with notice.
+        manager.beginLearn(for: .fullScreenHelix)
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 2, controller: 25, value: 127))
+        await waitUntil { manager.learningAction == nil }
+        XCTAssertNil(manager.controlMappings[.mute])
+        XCTAssertEqual(manager.controlMappings[.fullScreenHelix]?.displayLabel, "Ch 2 · CC 25")
+        XCTAssertEqual(manager.learnReassignedNotice, "Moved Ch 2 · CC 25 from Mute.")
+
+        // cancelLearn resumes normal forwarding.
+        manager.beginLearn(for: .bypassPlugin)
+        manager.cancelLearn()
+        XCTAssertNil(manager.learningAction)
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 2, controller: 30, value: 127))
+        await waitUntil { lock.withLock { forwardedCount == 1 } }
+
+        // Reloading from UserDefaults preserves learned mappings.
+        let reloaded = MIDIManager(hardware: MockMIDIHardware(), userDefaults: defaults)
+        XCTAssertEqual(reloaded.controlMappings[.fullScreenHelix]?.displayLabel, "Ch 2 · CC 25")
+        XCTAssertNil(reloaded.controlMappings[.mute])
+
+        // Diagnostics includes Pluck Control summary.
+        let diag = reloaded.buildDiagnosticsSection()
+        XCTAssertTrue(diag.contains("MIDI Pluck Control:"))
+        XCTAssertTrue(diag.contains("Full Screen=Ch 2 · CC 25"))
+
+        reloaded.clearAllMappings()
+        XCTAssertTrue(reloaded.controlMappings.isEmpty)
+        manager.stop()
+    }
+
+    @MainActor
+    func testMIDILogExportFormattingIncludesHeaderAndPluckBadges() {
+        let defaults = makeIsolatedDefaults()
+        let manager = MIDIManager(hardware: MockMIDIHardware(), userDefaults: defaults)
+
+        var exportedText: String?
+        var exportedFilename: String?
+        manager.logExporter = { text, name in
+            exportedText = text
+            exportedFilename = name
+            return true
+        }
+
+        // Empty log does not export.
+        var emptyResult = true
+        manager.exportLogToTextFile { emptyResult = $0 }
+        XCTAssertFalse(emptyResult)
+        XCTAssertNil(exportedText)
+
+        let entry1 = MIDIMonitorEntry(
+            id: 1,
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+            sourceName: "M-VAVE Chocolate",
+            message: .controlChange(channel: 1, controller: 69, value: 8),
+            delivery: .forwarded
+        )
+        let entry2 = MIDIMonitorEntry(
+            id: 2,
+            timestamp: Date(timeIntervalSince1970: 1_700_000_001),
+            sourceName: "M-VAVE Chocolate",
+            message: .controlChange(channel: 1, controller: 20, value: 127),
+            delivery: .pluckControl,
+            matchedAction: .mute
+        )
+        manager.activityModel.record(entries: [entry1, entry2], shouldBlink: true)
+        XCTAssertEqual(manager.activityModel.activeLEDState, .pluckAction)
+
+        var didExport = false
+        manager.exportLogToTextFile { didExport = $0 }
+        XCTAssertTrue(didExport)
+        XCTAssertTrue(exportedFilename?.hasPrefix("pluck-midi-log-") == true)
+        XCTAssertTrue(exportedFilename?.hasSuffix(".txt") == true)
+        let text = exportedText ?? ""
+        XCTAssertTrue(text.contains("Pluck MIDI Log Export"))
+        XCTAssertTrue(text.contains("Input: All Devices"))
+        XCTAssertTrue(text.contains("Events: 2"))
+        XCTAssertTrue(text.contains("Helix Next Snapshot"))
+        XCTAssertTrue(text.contains("Pluck: Mute"))
+    }
+
+    @MainActor
+    func testMIDIControlDefaultMappingsClearPersistenceAndResetToDefaults() async throws {
+        let defaults = makeIsolatedDefaults()
+        let hw = MockMIDIHardware()
+        let pedal = MIDISource(endpointRef: 13, uniqueID: 333, name: "Default Pedal")
+        hw.simulateSetupChanged(newSources: [pedal])
+
+        let manager = MIDIManager(hardware: hw, userDefaults: defaults)
+
+        // Fresh install loads Ch 1 CC 102-105 Toggle, consumed.
+        XCTAssertEqual(manager.controlMappings[.mute]?.displayLabel, "Ch 1 · CC 102")
+        XCTAssertEqual(manager.controlMappings[.fullScreenHelix]?.displayLabel, "Ch 1 · CC 103")
+        XCTAssertEqual(manager.controlMappings[.toggleEngine]?.displayLabel, "Ch 1 · CC 104")
+        XCTAssertEqual(manager.controlMappings[.bypassPlugin]?.displayLabel, "Ch 1 · CC 105")
+        for action in PluckMIDIAction.allCases {
+            XCTAssertEqual(manager.controlMappings[action]?.triggerMode, .toggle)
+            XCTAssertEqual(manager.controlMappings[action]?.passThroughToHelix, false)
+        }
+
+        // Clearing persists {} so relaunch stays empty instead of snapping back to defaults.
+        manager.clearAllMappings()
+        XCTAssertTrue(manager.controlMappings.isEmpty)
+        let afterClear = MIDIManager(hardware: MockMIDIHardware(), userDefaults: defaults)
+        XCTAssertTrue(afterClear.controlMappings.isEmpty)
+
+        // Reset to Defaults restores CC 102-105 and persists across reload.
+        afterClear.resetMappingsToDefaults()
+        XCTAssertEqual(afterClear.controlMappings, MIDIControlBinding.defaultMappings)
+        let afterReset = MIDIManager(hardware: hw, userDefaults: defaults)
+        XCTAssertEqual(afterReset.controlMappings, MIDIControlBinding.defaultMappings)
+
+        // Verify default CC 102 triggers Mute without forwarding to Helix.
+        var triggered: [(PluckMIDIAction, MIDITriggerIntent)] = []
+        let lock = UnfairLock()
+        var forwardedCount = 0
+        afterReset.onPluckAction = { action, intent in
+            triggered.append((action, intent))
+        }
+        afterReset.activate()
+        afterReset.attachAudioUnitSink { _, _, _, _ in
+            lock.withLock { forwardedCount += 1 }
+        }
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 102, value: 127))
+        await waitUntil { triggered.count == 1 }
+        XCTAssertEqual(triggered[0].0, .mute)
+        XCTAssertEqual(triggered[0].1, .toggle)
+        XCTAssertEqual(lock.withLock { forwardedCount }, 0)
+
+        // All 4 default CCs (102-105) at value 127 trigger cleanly from Monitor Test MIDI.
+        XCTAssertEqual(afterReset.sendTestMessage(.controlChange(channel: 1, controller: 102, value: 127)), .pluckControl)
+        XCTAssertEqual(afterReset.sendTestMessage(.controlChange(channel: 1, controller: 103, value: 127)), .pluckControl)
+        XCTAssertEqual(afterReset.sendTestMessage(.controlChange(channel: 1, controller: 104, value: 127)), .pluckControl)
+        XCTAssertEqual(afterReset.sendTestMessage(.controlChange(channel: 1, controller: 105, value: 127)), .pluckControl)
+        XCTAssertEqual(triggered.map { $0.0 }, [.mute, .mute, .fullScreenHelix, .toggleEngine, .bypassPlugin])
+        XCTAssertEqual(lock.withLock { forwardedCount }, 0)
+
+        let recentBadges = afterReset.activityModel.recentEvents.prefix(4).map(\.deliveryBadgeLabel)
+        XCTAssertEqual(recentBadges, ["Pluck: Bypass", "Pluck: Engine", "Pluck: Full Screen", "Pluck: Mute"])
+
+        // Exact FootCtrlPlus Bluetooth UMP packets (CC 103 = 0, CC 104 = 0) trigger defaults immediately.
+        let cc103Zero = try XCTUnwrap(MIDIMessage.parse(umpWord: 0x20B06700))
+        let cc104Zero = try XCTUnwrap(MIDIMessage.parse(umpWord: 0x20B06800))
+        hw.simulateHardwareMessage(from: pedal, message: cc103Zero)
+        hw.simulateHardwareMessage(from: pedal, message: cc104Zero)
+        await waitUntil { triggered.count == 7 }
+        XCTAssertEqual(triggered[5].0, .fullScreenHelix)
+        XCTAssertEqual(triggered[6].0, .toggleEngine)
+        XCTAssertEqual(lock.withLock { forwardedCount }, 0)
+
+        // Switching Mute to Press >= 64 ignores val < 64 and logs an explanatory badge.
+        afterReset.setTriggerMode(.toggleHigh, for: .mute)
+        XCTAssertEqual(afterReset.sendTestMessage(.controlChange(channel: 1, controller: 102, value: 2)), .pluckConsumedRelease)
+        XCTAssertEqual(afterReset.activityModel.recentEvents.first?.deliveryBadgeLabel, "Ignored: Mute (val < 64)")
+        XCTAssertEqual(triggered.count, 7)
+
+        // Hardware momentary release (val 0) in Press >= 64 mode is also visible in Monitor.
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 102, value: 0))
+        await waitUntil {
+            afterReset.activityModel.recentEvents.first?.message.data2 == 0
+        }
+        XCTAssertEqual(afterReset.activityModel.recentEvents.first?.deliveryBadgeLabel, "Ignored: Mute (val < 64)")
+        afterReset.stop()
+    }
+
+    @MainActor
+    func testFullScreenHelixTogglePreservesAndRestoresSidebarState() {
+        let controller = LaunchFullScreenController(userDefaults: makeIsolatedDefaults())
+        var sidebarCollapsed = false
+        var nativeToggles = 0
+
+        // Enter from windowed with sidebar visible -> collapses sidebar and enters full screen.
+        controller.toggleFullScreenHelix(
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: {
+                nativeToggles += 1
+                controller.setWindowFullScreenStateForTesting(!controller.isWindowFullScreen)
+            }
+        )
+        XCTAssertTrue(controller.isWindowFullScreen)
+        XCTAssertTrue(sidebarCollapsed)
+        XCTAssertEqual(nativeToggles, 1)
+
+        // Exit restores sidebar open.
+        controller.toggleFullScreenHelix(
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: {
+                nativeToggles += 1
+                controller.setWindowFullScreenStateForTesting(!controller.isWindowFullScreen)
+            }
+        )
+        XCTAssertFalse(controller.isWindowFullScreen)
+        XCTAssertFalse(sidebarCollapsed)
+        XCTAssertEqual(nativeToggles, 2)
+
+        // Enter when sidebar was already collapsed -> manual exit keeps it collapsed.
+        sidebarCollapsed = true
+        controller.setFullScreenHelix(
+            true,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: {
+                nativeToggles += 1
+                controller.setWindowFullScreenStateForTesting(true)
+            }
+        )
+        XCTAssertTrue(controller.isWindowFullScreen)
+        XCTAssertTrue(sidebarCollapsed)
+        controller.setWindowFullScreenStateForTesting(false)
+        controller.handleManualFullScreenExit(setSidebarCollapsed: { sidebarCollapsed = $0 })
+        XCTAssertTrue(sidebarCollapsed)
+
+        // Explicit Follow/Hold off restores sidebar when previously open.
+        sidebarCollapsed = false
+        controller.setFullScreenHelix(
+            true,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: { controller.setWindowFullScreenStateForTesting(true) }
+        )
+        XCTAssertTrue(sidebarCollapsed)
+        controller.setFullScreenHelix(
+            false,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: { controller.setWindowFullScreenStateForTesting(false) }
+        )
+        XCTAssertFalse(controller.isWindowFullScreen)
+        XCTAssertFalse(sidebarCollapsed)
+    }
+
     // MARK: - Opt-in Real Hardware Tests
 
     func testCoreAudioDeviceFetching() throws {

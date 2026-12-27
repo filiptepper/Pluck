@@ -193,3 +193,20 @@ Wireless BLE MIDI pedals (M-VAVE Chocolate, XSONIC Airstep, Hotone Ampero Contro
 | Test MIDI sender | Single fixed `CC 69 = 0` button (no-op on Snapshot 1). | **Prev Snapshot (`CC 69 = 9`)**, **Next Snapshot (`CC 69 = 8`)**, and custom **Ch / CC / PC** fields. |
 | Sidebar height | 3-row (~75 pt) section causing scroll at 760 pt. | Tight 2-row (~48 pt) section keeping the default 760 pt sidebar scroll-free. |
 | Bluetooth MIDI | Deferred to external Audio MIDI Setup app. | Built-in `CoreAudioKit.CABTLEMIDIWindowController` (`Bluetooth MIDI…` in Monitor + Engine menu + `NSBluetoothAlwaysUsageDescription` in `Info.plist`). |
+
+---
+
+## v2 Redesign: Floating MIDI Panel, Pluck Control (Learn) & Log Export
+
+- **Title-bar pill + floating utility panel (`⇧⌘M` / `Engine → MIDI…`):** Replaced the sidebar MIDI row and auto-closing popover with a calm right-side title-bar `MIDI` pill (steady label; color-coded LED: green = Helix, blue = Pluck action, amber = stopped; persistent label only for `Off`, `Disconnected`, or `Learning…`) and a non-blocking 560 pt `NSPanel` (`level = .floating`, `.fullScreenAuxiliary`, `hidesOnDeactivate`) that remains usable over native macOS Full Screen.
+- **Redesigned header & tabs:** Single-row pinned Inputs bar (`Input` picker, icon-only Bluetooth-blue `Bluetooth MIDI…` button, and `⋯` overflow menu for connected status, `Audio MIDI Setup…`, `Reset to Defaults`, and `Clear All Mappings`) above 2 tabs: **Pluck Control** and **Monitor** (`Clear`, `Copy`, `Export .txt…`, plus a 1-row Test MIDI bar).
+- **Pluck Control + MIDI Learn (`Pluck/MIDIControlMapping.swift`):** Supports mapping `channel + CC# / Note# / PC#` to **Mute** (`Ch 1 · CC 102`), **Full-Screen Helix** (`Ch 1 · CC 103`, native Full Screen + auto-hidden sidebar with restored sidebar state on exit), **Start / Stop Engine** (`Ch 1 · CC 104`, active even when stopped), and **Bypass Plugin** (`Ch 1 · CC 105`).
+  - Fresh installs pre-load `MIDIControlBinding.defaultMappings` (`Ch 1 · CC 102–105`, Toggle, consumed). Explicitly cleared mappings persist as `{}` JSON so relaunch stays empty instead of re-applying defaults; `⋯ → Reset to Defaults` restores `CC 102–105`.
+  - Learn captures inside `MIDISink` on the real-time lock without forwarding the learned press to Helix; `Esc` cancels Learn; re-learning a duplicate message automatically moves it with a notice.
+  - Matched messages are **consumed by default** (including ignored release values so momentary pedals don't leak `CC 0` / `Note Off` to Helix), with a per-mapping **Also → Helix** pass-through toggle.
+  - Mappings persist in `UserDefaults` (`pluck.midiControlMappings`) as JSON and are reported in `Help → Copy Audio Diagnostics` alongside `pluckActions`.
+  - Urgent Learn/action events set a flag in `MIDIEventsRingBuffer` so `MIDIManager` bypasses the 50 ms UI throttle for immediate response even during expression-pedal sweeps.
+  - CC trigger modes: **Toggle** (default, triggers on any value `0–127`, supporting single-shot `CC = 0` controllers like `FootCtrlPlus` / M-VAVE Chocolate), **Press ≥ 64** (ignores momentary `0` releases), and **Follow** (`0–63` off / `64–127` on). Ignored releases remain visible in the Monitor log as `Ignored: <Action> (val < 64)` without blinking the LED.
+  - Monitor's **Test MIDI** `Send` also runs through Pluck Control matching (including while the engine is stopped, e.g. `CC 102 = 127` or `CC 104 = 127`), while active Learn remains reserved for real hardware/virtual inputs.
+- **Plain-text export:** `MIDIActivityModel.formatLogForExport(selectionName:exportDate:)` writes a UTF-8 `.txt` report with metadata header (`Exported`, `Input`, `Events`) and chronological decoded entries via `NSSavePanel` (`pluck-midi-log-YYYY-MM-DD.txt`).
+- **Tuner note:** Line 6 Helix Native does not expose its internal tuner via MIDI (`CC 68` is hardware-only), AU parameters, or in-plugin MIDI Learn, so Tuner control is omitted.

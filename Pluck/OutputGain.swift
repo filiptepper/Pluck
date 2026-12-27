@@ -156,15 +156,23 @@ public final class OutputGainModel: ObservableObject {
     @Published public private(set) var gainDB: Float
 
     private let userDefaults: UserDefaults
+    private var preMuteGainDB: Float
     var onGainChanged: ((Float) -> Void)?
 
     public init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
+        let initialDB: Float
         if let saved = (userDefaults.object(forKey: Self.storageKey) as? NSNumber)?.doubleValue {
-            self.gainDB = OutputGain.decodeFromStorage(saved)
+            initialDB = OutputGain.decodeFromStorage(saved)
         } else {
-            self.gainDB = OutputGain.unityDB
+            initialDB = OutputGain.unityDB
         }
+        self.gainDB = initialDB
+        self.preMuteGainDB = initialDB
+    }
+
+    public var isMuted: Bool {
+        OutputGain.isMuted(gainDB)
     }
 
     public var canIncrease: Bool {
@@ -179,6 +187,9 @@ public final class OutputGainModel: ObservableObject {
     /// drags and call `persistCurrentGain()` once the drag finishes.
     public func setGainDB(_ newDB: Float, persist: Bool = true) {
         let clamped = OutputGain.clamp(newDB)
+        if !OutputGain.isMuted(clamped) {
+            preMuteGainDB = clamped
+        }
         if clamped != gainDB {
             gainDB = clamped
             onGainChanged?(clamped)
@@ -186,6 +197,25 @@ public final class OutputGainModel: ObservableObject {
         if persist {
             persistCurrentGain()
         }
+    }
+
+    /// Toggles click-free digital output mute (`-∞ dB`) while keeping the engine and Helix MIDI
+    /// running. Unmuting restores the last non-muted gain level; mute is never persisted across relaunches.
+    public func setMuted(_ muted: Bool) {
+        guard muted != isMuted else { return }
+        if muted {
+            if !OutputGain.isMuted(gainDB) {
+                preMuteGainDB = gainDB
+            }
+            setGainDB(OutputGain.mutedDB, persist: false)
+        } else {
+            let restored = OutputGain.isMuted(preMuteGainDB) ? OutputGain.unityDB : preMuteGainDB
+            setGainDB(restored, persist: true)
+        }
+    }
+
+    public func toggleMute() {
+        setMuted(!isMuted)
     }
 
     /// Persists the current gain if non-muted. Muting leaves the last non-muted level intact so

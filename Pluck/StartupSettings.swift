@@ -16,14 +16,21 @@ public enum StartupPreferenceKeys {
     }
 }
 
-/// Enters native macOS full screen at most once on launch when enabled.
+/// Enters native macOS full screen at most once on launch when enabled, and coordinates
+/// the MIDI-controllable Full-Screen Helix View toggle (native Full Screen + auto-hidden sidebar).
 @MainActor
-public final class LaunchFullScreenController {
+public final class LaunchFullScreenController: ObservableObject {
+    @Published public private(set) var isWindowFullScreen: Bool = false
+
+    /// Called after native macOS full screen exits so `ContentView` can restore the sidebar state.
+    public var onFullScreenExited: (@MainActor () -> Void)? = nil
+
     private let userDefaults: UserDefaults
     private var didAttempt = false
     private var isTransitioning = false
     private var isPendingToggle = false
     private var transitionGeneration = 0
+    private var savedSidebarCollapsedBeforeFullScreenHelix: Bool? = nil
     private weak var observedWindow: NSWindow?
     private var observers: [NotificationObserverToken] = []
 
@@ -45,9 +52,79 @@ public final class LaunchFullScreenController {
         return isEnabled && !isAlreadyFullScreen && !isEnteringFullScreen
     }
 
+    /// Toggles Full-Screen Helix View (native macOS Full Screen + collapsed sidebar together),
+    /// remembering the prior sidebar state and restoring it on exit.
+    public func toggleFullScreenHelix(
+        isSidebarCollapsed: Bool,
+        setSidebarCollapsed: (Bool) -> Void,
+        triggerNativeFullScreenToggle: (() -> Void)? = nil
+    ) {
+        let shouldEnter = !(isWindowFullScreen && isSidebarCollapsed)
+        setFullScreenHelix(
+            shouldEnter,
+            isSidebarCollapsed: isSidebarCollapsed,
+            setSidebarCollapsed: setSidebarCollapsed,
+            triggerNativeFullScreenToggle: triggerNativeFullScreenToggle
+        )
+    }
+
+    /// Explicitly enters or exits Full-Screen Helix View (used by MIDI Toggle and Follow/Hold modes).
+    public func setFullScreenHelix(
+        _ enabled: Bool,
+        isSidebarCollapsed: Bool,
+        setSidebarCollapsed: (Bool) -> Void,
+        triggerNativeFullScreenToggle: (() -> Void)? = nil
+    ) {
+        let toggleFullScreen = triggerNativeFullScreenToggle ?? { [weak self] in
+            self?.toggleObservedWindowFullScreen()
+        }
+
+        if enabled {
+            if isWindowFullScreen && isSidebarCollapsed {
+                return
+            }
+            if savedSidebarCollapsedBeforeFullScreenHelix == nil {
+                savedSidebarCollapsedBeforeFullScreenHelix = isSidebarCollapsed
+            }
+            if !isSidebarCollapsed {
+                setSidebarCollapsed(true)
+            }
+            if !isWindowFullScreen {
+                toggleFullScreen()
+            }
+        } else {
+            let hadSaved = savedSidebarCollapsedBeforeFullScreenHelix != nil
+            guard isWindowFullScreen || hadSaved else { return }
+            let restoreCollapsed = savedSidebarCollapsedBeforeFullScreenHelix ?? false
+            savedSidebarCollapsedBeforeFullScreenHelix = nil
+            if isWindowFullScreen {
+                toggleFullScreen()
+            }
+            setSidebarCollapsed(restoreCollapsed)
+        }
+    }
+
+    /// Restores the sidebar state if the user exits native Full Screen manually (e.g., green button or Esc).
+    public func handleManualFullScreenExit(setSidebarCollapsed: (Bool) -> Void) {
+        guard let saved = savedSidebarCollapsedBeforeFullScreenHelix else { return }
+        savedSidebarCollapsedBeforeFullScreenHelix = nil
+        setSidebarCollapsed(saved)
+    }
+
+    /// Updates tracked full-screen state (used by window notifications and unit tests).
+    func setWindowFullScreenStateForTesting(_ fullScreen: Bool) {
+        isWindowFullScreen = fullScreen
+    }
+
     public func attachIfNeeded(to window: NSWindow) {
         if observedWindow !== window {
             observedWindow = window
+            let fullScreen = window.styleMask.contains(.fullScreen)
+            if isWindowFullScreen != fullScreen {
+                Task { @MainActor [weak self] in
+                    self?.isWindowFullScreen = fullScreen
+                }
+            }
             registerObservers(for: window)
         }
 
@@ -101,7 +178,7 @@ public final class LaunchFullScreenController {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.endTransition()
+                self?.endTransition(isFullScreen: true)
             }
         }
         let exitStart = center.addObserver(
@@ -119,7 +196,7 @@ public final class LaunchFullScreenController {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.endTransition()
+                self?.endTransition(isFullScreen: false)
             }
         }
 
@@ -129,6 +206,21 @@ public final class LaunchFullScreenController {
             NotificationObserverToken(exitStart),
             NotificationObserverToken(exitEnd)
         ]
+    }
+
+    private func toggleObservedWindowFullScreen() {
+        guard !isTransitioning else { return }
+        guard let window = observedWindow ?? NSApp.mainWindow else { return }
+        if !window.collectionBehavior.contains(.fullScreenPrimary) {
+            window.collectionBehavior.insert(.fullScreenPrimary)
+        }
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        window.makeKeyAndOrderFront(nil)
+        window.toggleFullScreen(nil)
     }
 
     private func beginTransition() {
@@ -142,9 +234,13 @@ public final class LaunchFullScreenController {
         }
     }
 
-    private func endTransition() {
+    private func endTransition(isFullScreen: Bool) {
         transitionGeneration += 1
         isTransitioning = false
+        isWindowFullScreen = isFullScreen
+        if !isFullScreen {
+            onFullScreenExited?()
+        }
     }
 }
 
