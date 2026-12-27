@@ -274,6 +274,123 @@ private struct OutputVolumePopover: View {
     }
 }
 
+/// Flat title-bar Audio DSP load ("CPU") meter showing a mini horizontal load bar and monospace
+/// percentage (`~4 Hz` text cadence). Observes `CPUMeterModel` directly so meter updates do not
+/// invalidate `ContentView` or the hosted plugin editor.
+struct CPUMeterButton: View {
+    @ObservedObject var model: CPUMeterModel
+    @State private var isHovering = false
+
+    private static let barWidth: CGFloat = 34
+    private static let barHeight: CGFloat = 6
+
+    private var barColor: Color {
+        switch model.severity {
+        case .idle:
+            return .secondary
+        case .normal:
+            return .green
+        case .warning:
+            return .orange
+        case .critical:
+            return .red
+        }
+    }
+
+    private var labelColor: Color {
+        switch model.severity {
+        case .critical:
+            return .red
+        case .warning:
+            return .orange
+        case .idle, .normal:
+            return .secondary
+        }
+    }
+
+    private var valueColor: Color {
+        switch model.severity {
+        case .critical:
+            return .red
+        case .warning:
+            return .orange
+        case .normal:
+            return .primary
+        case .idle:
+            return .secondary
+        }
+    }
+
+    private var valueWeight: Font.Weight {
+        switch model.severity {
+        case .critical, .warning:
+            return .semibold
+        case .idle, .normal:
+            return .medium
+        }
+    }
+
+    private var accessibilityValueText: String {
+        guard model.isRunning else { return "Engine stopped" }
+        var parts = ["Average \(CPUMeter.formattedPercent(model.displayLoad))", "Peak \(CPUMeter.formattedPercent(model.peakLoad))"]
+        if model.overloadCount > 0 {
+            let word = model.overloadCount == 1 ? "overload" : "overloads"
+            parts.append("\(model.overloadCount) \(word)")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    var body: some View {
+        let fillFraction = CGFloat(CPUMeter.barFill(forLoad: model.barLoad, isRunning: model.isRunning))
+
+        Button {
+            if model.isRunning {
+                model.clearPeakAndOverloads()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text("CPU")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundColor(labelColor)
+
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.primary.opacity(0.12))
+
+                    if fillFraction > 0 {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(barColor)
+                            .frame(width: max(2, Self.barWidth * fillFraction))
+                    }
+                }
+                .frame(width: Self.barWidth, height: Self.barHeight)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .strokeBorder(model.hasOverloaded ? Color.red.opacity(0.55) : Color.clear, lineWidth: 0.75)
+                )
+
+                Text(model.percentText)
+                    .font(.system(size: 11, weight: valueWeight, design: .monospaced))
+                    .foregroundColor(valueColor)
+                    .frame(minWidth: 28, alignment: .trailing)
+                    .lineLimit(1)
+            }
+            .opacity(model.isRunning ? 1.0 : 0.6)
+        }
+        .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering && model.isRunning,
+                                            isSelected: false,
+                                            width: nil))
+        .modifier(TitleBarHoverTooltip(
+            title: model.tooltipText,
+            shortcut: [],
+            isHovering: $isHovering
+        ))
+        .accessibilityLabel("Audio DSP Load")
+        .accessibilityValue(accessibilityValueText)
+        .accessibilityHint(model.isRunning ? "Click to reset peak and overload counter" : "")
+    }
+}
+
 /// Borderless title-bar button style: no bezel, just a rounded highlight on hover and press,
 /// and a steady one while selected.
 private struct FlatToolbarButtonStyle: ButtonStyle {
@@ -349,17 +466,19 @@ private struct TooltipLabel: View {
             Text(title)
                 .font(.system(size: 13))
                 .foregroundColor(.primary)
-            HStack(spacing: 3) {
-                ForEach(shortcut, id: \.self) { key in
-                    Text(key)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, key.count > 1 ? 5 : 0)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.primary.opacity(0.1))
-                        )
+            if !shortcut.isEmpty {
+                HStack(spacing: 3) {
+                    ForEach(shortcut, id: \.self) { key in
+                        Text(key)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, key.count > 1 ? 5 : 0)
+                            .frame(minWidth: 18, minHeight: 18)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.primary.opacity(0.1))
+                            )
+                    }
                 }
             }
         }

@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import AudioToolbox
 import Accelerate
+import Darwin
 
 /// Pure, zero-latency post-plugin output gain range, taper, stepping, linear conversion,
 /// persistence, and formatting helpers.
@@ -217,10 +218,14 @@ private final class RampedGainDSPState: @unchecked Sendable {
     static let smoothingTimeConstantSeconds: Double = 0.005
 
     private let targetGainBits: UnsafeMutablePointer<PluckAtomicUInt32>
+    private var dspLoadMetricsRef: Unmanaged<DSPLoadMetrics>?
 
     // Render-thread-only state (initialized in `allocateRenderResources` while render is stopped).
     var currentGain: Float = 1.0
     var smoothCoeff: Float = 0.004
+    private var renderSampleRate: Double = 48000.0
+    private var timebaseNumer: UInt64 = 1
+    private var timebaseDenom: UInt64 = 1
     private var scratchBuffers: [UnsafeMutablePointer<Float>] = []
     private var scratchCapacityFrames: Int = 0
 
@@ -239,6 +244,10 @@ private final class RampedGainDSPState: @unchecked Sendable {
         pluck_atomic_u32_store_relaxed(targetGainBits, linearGain.bitPattern)
     }
 
+    func setDSPLoadMetrics(_ metrics: DSPLoadMetrics?) {
+        dspLoadMetricsRef = metrics.map { Unmanaged.passUnretained($0) }
+    }
+
     func loadTargetGain() -> Float {
         Float(bitPattern: pluck_atomic_u32_load_relaxed(targetGainBits))
     }
@@ -246,6 +255,15 @@ private final class RampedGainDSPState: @unchecked Sendable {
     func prepareForRender(sampleRate: Double, channelCount: Int, maxFrames: Int) {
         deallocateScratch()
         let safeRate = sampleRate > 0 ? sampleRate : 48000.0
+        renderSampleRate = safeRate
+        var timebase = mach_timebase_info_data_t()
+        if mach_timebase_info(&timebase) == KERN_SUCCESS && timebase.numer > 0 && timebase.denom > 0 {
+            timebaseNumer = UInt64(timebase.numer)
+            timebaseDenom = UInt64(timebase.denom)
+        } else {
+            timebaseNumer = 1
+            timebaseDenom = 1
+        }
         smoothCoeff = Float(1.0 - exp(-1.0 / (Self.smoothingTimeConstantSeconds * safeRate)))
         currentGain = loadTargetGain()
 
@@ -291,6 +309,8 @@ private final class RampedGainDSPState: @unchecked Sendable {
             }
         }
 
+        let startTicks = dspLoadMetricsRef != nil ? mach_absolute_time() : 0
+
         var pullFlags = AudioUnitRenderActionFlags(rawValue: 0)
         let pullStatus = pullInputBlock(&pullFlags, timestamp, frameCount, 0, outputData)
         guard pullStatus == noErr else { return pullStatus }
@@ -315,37 +335,49 @@ private final class RampedGainDSPState: @unchecked Sendable {
                     }
                 }
             }
-            return noErr
-        }
-
-        let coeff = smoothCoeff
-        if channelCount == 2,
-           let left = abl[0].mData?.assumingMemoryBound(to: Float.self),
-           let right = abl[1].mData?.assumingMemoryBound(to: Float.self) {
-            for i in 0..<count {
-                current += (target - current) * coeff
-                left[i] *= current
-                right[i] *= current
-            }
         } else {
-            let startGain = current
-            var endGain = startGain
-            for ch in 0..<channelCount {
-                guard let ptr = abl[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
-                var g = startGain
+            let coeff = smoothCoeff
+            if channelCount == 2,
+               let left = abl[0].mData?.assumingMemoryBound(to: Float.self),
+               let right = abl[1].mData?.assumingMemoryBound(to: Float.self) {
                 for i in 0..<count {
-                    g += (target - g) * coeff
-                    ptr[i] *= g
+                    current += (target - current) * coeff
+                    left[i] *= current
+                    right[i] *= current
                 }
-                endGain = g
+            } else {
+                let startGain = current
+                var endGain = startGain
+                for ch in 0..<channelCount {
+                    guard let ptr = abl[ch].mData?.assumingMemoryBound(to: Float.self) else { continue }
+                    var g = startGain
+                    for i in 0..<count {
+                        g += (target - g) * coeff
+                        ptr[i] *= g
+                    }
+                    endGain = g
+                }
+                current = endGain
             }
-            current = endGain
+
+            if abs(target - current) < 1e-6 {
+                current = target
+            }
+            currentGain = current
         }
 
-        if abs(target - current) < 1e-6 {
-            current = target
+        if let metricsRef = dspLoadMetricsRef {
+            let endTicks = mach_absolute_time()
+            let elapsedTicks = endTicks >= startTicks ? (endTicks - startTicks) : 0
+            let elapsedNs: UInt64 = timebaseNumer == timebaseDenom
+                ? elapsedTicks
+                : UInt64((Double(elapsedTicks) * Double(timebaseNumer)) / Double(timebaseDenom))
+            metricsRef.takeUnretainedValue().recordRenderCycle(
+                elapsedNanoseconds: elapsedNs,
+                frameCount: frameCount,
+                sampleRate: renderSampleRate
+            )
         }
-        currentGain = current
         return noErr
     }
 }
@@ -371,15 +403,20 @@ final class RampedGainAudioUnit: AUAudioUnit, @unchecked Sendable {
     }()
 
     /// Synchronously instantiates an `AVAudioUnitEffect` backed by `RampedGainAudioUnit`.
-    static func makeNode(initialGainDB: Float) -> (node: AVAudioUnitEffect, unit: RampedGainAudioUnit)? {
+    static func makeNode(
+        initialGainDB: Float,
+        dspLoadMetrics: DSPLoadMetrics? = nil
+    ) -> (node: AVAudioUnitEffect, unit: RampedGainAudioUnit)? {
         _ = registered
         let node = AVAudioUnitEffect(audioComponentDescription: componentDescription)
         guard let unit = node.auAudioUnit as? RampedGainAudioUnit else { return nil }
         unit.setGainDB(initialGainDB)
+        unit.setDSPLoadMetrics(dspLoadMetrics)
         return (node, unit)
     }
 
     private let dspState = RampedGainDSPState()
+    private var retainedDSPLoadMetrics: DSPLoadMetrics?
     private var inputBus: AUAudioUnitBus
     private var outputBus: AUAudioUnitBus
     private var inputBusArrayStorage: AUAudioUnitBusArray!
@@ -397,6 +434,11 @@ final class RampedGainAudioUnit: AUAudioUnit, @unchecked Sendable {
         maximumFramesToRender = 4096
     }
 
+    deinit {
+        dspState.setDSPLoadMetrics(nil)
+        retainedDSPLoadMetrics = nil
+    }
+
     override var inputBusses: AUAudioUnitBusArray { inputBusArrayStorage }
     override var outputBusses: AUAudioUnitBusArray { outputBusArrayStorage }
     override var canProcessInPlace: Bool { true }
@@ -405,6 +447,11 @@ final class RampedGainAudioUnit: AUAudioUnit, @unchecked Sendable {
 
     func setGainDB(_ gainDB: Float) {
         dspState.setTargetGain(OutputGain.linearGain(for: gainDB))
+    }
+
+    func setDSPLoadMetrics(_ metrics: DSPLoadMetrics?) {
+        retainedDSPLoadMetrics = metrics
+        dspState.setDSPLoadMetrics(metrics)
     }
 
     override func allocateRenderResources() throws {

@@ -131,6 +131,11 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
     private var _lastPreparedOutputGain: Float? = nil
     private var _lastPreferDirectMode: Bool? = nil
     private var _simulatedFallbackReason: String? = nil
+    private var _lastDSPLoadMetrics: DSPLoadMetrics? = nil
+
+    var lastDSPLoadMetrics: DSPLoadMetrics? {
+        lock.withLock { _lastDSPLoadMetrics }
+    }
 
     var isEngineRunning: Bool {
         lock.withLock { _isRunning }
@@ -305,6 +310,7 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        dspLoadMetrics: DSPLoadMetrics,
         outputGainDB: Float,
         preferDirectMode: Bool,
         shouldStart: Bool
@@ -319,6 +325,7 @@ private final class MockAudioBackend: AudioBackendControlling, @unchecked Sendab
             _configureCount += 1
             _lastConfiguredOutputGain = outputGainDB
             _lastPreferDirectMode = preferDirectMode
+            _lastDSPLoadMetrics = dspLoadMetrics
             if _shouldThrowOnStart {
                 throw NSError(domain: "MockAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Simulated start error"])
             }
@@ -3037,6 +3044,333 @@ final class PluckTests: XCTestCase {
         inTransition = false
         await waitUntil { presented }
         XCTAssertTrue(defaults.bool(forKey: DonationPromptKeys.hasShownPrompt))
+    }
+
+    // MARK: - CPU / Audio DSP Load Meter Tests
+
+    func testCPUMeterPureHelpers() {
+        XCTAssertEqual(CPUMeter.severity(forLoad: 0.95, isRunning: false, hasOverloaded: true), .idle)
+        XCTAssertEqual(CPUMeter.severity(forLoad: 0.0, isRunning: true, hasOverloaded: false), .normal)
+        XCTAssertEqual(CPUMeter.severity(forLoad: 0.69, isRunning: true, hasOverloaded: false), .normal)
+        XCTAssertEqual(CPUMeter.severity(forLoad: 0.70, isRunning: true, hasOverloaded: false), .warning)
+        XCTAssertEqual(CPUMeter.severity(forLoad: 0.89, isRunning: true, hasOverloaded: false), .warning)
+        XCTAssertEqual(CPUMeter.severity(forLoad: 0.90, isRunning: true, hasOverloaded: false), .critical)
+        XCTAssertEqual(CPUMeter.severity(forLoad: 0.12, isRunning: true, hasOverloaded: true), .critical)
+
+        XCTAssertEqual(CPUMeter.barFill(forLoad: 0.5, isRunning: false), 0.0)
+        XCTAssertEqual(CPUMeter.barFill(forLoad: -0.2, isRunning: true), 0.0)
+        XCTAssertEqual(CPUMeter.barFill(forLoad: 1.4, isRunning: true), 1.0)
+        XCTAssertEqual(CPUMeter.barFill(forLoad: .nan, isRunning: true), 0.0)
+        XCTAssertEqual(CPUMeter.barFill(forLoad: 0.42, isRunning: true), 0.42, accuracy: 0.0001)
+
+        XCTAssertEqual(CPUMeter.formattedPercent(-0.1), "0%")
+        XCTAssertEqual(CPUMeter.formattedPercent(.nan), "0%")
+        XCTAssertEqual(CPUMeter.formattedPercent(0.0), "0%")
+        XCTAssertEqual(CPUMeter.formattedPercent(0.144), "14%")
+        XCTAssertEqual(CPUMeter.formattedPercent(0.146), "15%")
+        XCTAssertEqual(CPUMeter.formattedPercent(12.5), "999%")
+
+        XCTAssertNil(CPUMeter.bufferBudgetMs(bufferSize: 0, sampleRate: 48000))
+        XCTAssertNil(CPUMeter.bufferBudgetMs(bufferSize: 128, sampleRate: 0))
+        let budget = CPUMeter.bufferBudgetMs(bufferSize: 128, sampleRate: 48000)
+        XCTAssertEqual(budget ?? 0, 2.6667, accuracy: 0.001)
+
+        XCTAssertEqual(CPUMeter.formatSampleRateKHz(48000), "48")
+        XCTAssertEqual(CPUMeter.formatSampleRateKHz(44100), "44.1")
+
+        XCTAssertEqual(
+            CPUMeter.tooltipText(isRunning: false, avgLoad: 0.5, peakLoad: 0.8, overloadCount: 2, bufferSize: 128, sampleRate: 48000),
+            "Audio DSP Load · Engine stopped"
+        )
+        let runningTooltip = CPUMeter.tooltipText(
+            isRunning: true,
+            avgLoad: 0.14,
+            peakLoad: 0.32,
+            overloadCount: 0,
+            bufferSize: 128,
+            sampleRate: 48000
+        )
+        XCTAssertTrue(runningTooltip.contains("Avg 14%"))
+        XCTAssertTrue(runningTooltip.contains("Peak 32%"))
+        XCTAssertTrue(runningTooltip.contains("Budget 2.67 ms (128 @ 48 kHz)"))
+        XCTAssertTrue(runningTooltip.contains("Click to reset peak"))
+
+        let overloadTooltip = CPUMeter.tooltipText(
+            isRunning: true,
+            avgLoad: 0.25,
+            peakLoad: 1.15,
+            overloadCount: 1,
+            bufferSize: 128,
+            sampleRate: 44100
+        )
+        XCTAssertTrue(overloadTooltip.contains("1 overload"))
+        XCTAssertTrue(overloadTooltip.contains("44.1 kHz"))
+        XCTAssertTrue(overloadTooltip.contains("Click to reset"))
+
+        let multiOverloadTooltip = CPUMeter.tooltipText(
+            isRunning: true,
+            avgLoad: 0.25,
+            peakLoad: 1.15,
+            overloadCount: 3,
+            bufferSize: 128,
+            sampleRate: 48000
+        )
+        XCTAssertTrue(multiOverloadTooltip.contains("3 overloads"))
+
+        XCTAssertEqual(CPUMeter.diagnosticsSummary(isRunning: false, avgLoad: 0.5, peakLoad: 0.8, overloadCount: 2), "Inactive")
+        XCTAssertEqual(CPUMeter.diagnosticsSummary(isRunning: true, avgLoad: 0.14, peakLoad: 0.42, overloadCount: 0), "avg 14% (peak 42%, 0 overloads)")
+        XCTAssertEqual(CPUMeter.diagnosticsSummary(isRunning: true, avgLoad: 0.14, peakLoad: 1.05, overloadCount: 1), "avg 14% (peak 105%, 1 overload)")
+    }
+
+    func testDSPLoadMetricsSmoothingPeakOverloadsAndReset() {
+        let metrics = DSPLoadMetrics()
+        let initial = metrics.consumeSnapshot()
+        XCTAssertFalse(initial.hasSample)
+        XCTAssertEqual(initial.avgLoad, 0.0)
+        XCTAssertEqual(initial.windowPeakLoad, 0.0)
+        XCTAssertEqual(initial.newOverloads, 0)
+
+        // 128 frames @ 48 kHz => budget ≈ 2,666,666.67 ns.
+        let halfBudgetNs: UInt64 = 1_333_333
+        metrics.recordRenderCycle(elapsedNanoseconds: halfBudgetNs, frameCount: 128, sampleRate: 48000)
+        let first = metrics.consumeSnapshot()
+        XCTAssertTrue(first.hasSample)
+        XCTAssertEqual(first.avgLoad, 0.5, accuracy: 0.01)
+        XCTAssertEqual(first.windowPeakLoad, 0.5, accuracy: 0.01)
+        XCTAssertEqual(first.newOverloads, 0)
+        XCTAssertEqual(first.lastFrameCount, 128)
+
+        // Window peak clears after consume.
+        let afterConsume = metrics.consumeSnapshot()
+        XCTAssertEqual(afterConsume.windowPeakLoad, 0.0)
+        XCTAssertEqual(afterConsume.newOverloads, 0)
+
+        // Record an overload spike and confirm accumulation + EMA convergence.
+        let overloadNs: UInt64 = 3_200_000 // ~120%
+        metrics.recordRenderCycle(elapsedNanoseconds: overloadNs, frameCount: 128, sampleRate: 48000)
+        metrics.recordRenderCycle(elapsedNanoseconds: overloadNs, frameCount: 128, sampleRate: 48000)
+        let spike = metrics.consumeSnapshot()
+        XCTAssertGreaterThan(spike.avgLoad, first.avgLoad)
+        XCTAssertEqual(spike.windowPeakLoad, 1.2, accuracy: 0.01)
+        XCTAssertEqual(spike.newOverloads, 2)
+
+        for _ in 0..<400 {
+            metrics.recordRenderCycle(elapsedNanoseconds: 533_333, frameCount: 128, sampleRate: 48000) // ~20%
+        }
+        let settled = metrics.consumeSnapshot()
+        XCTAssertEqual(settled.avgLoad, 0.2, accuracy: 0.02)
+
+        metrics.reset()
+        let resetSnap = metrics.consumeSnapshot()
+        XCTAssertFalse(resetSnap.hasSample)
+        XCTAssertEqual(resetSnap.avgLoad, 0.0)
+        XCTAssertEqual(resetSnap.windowPeakLoad, 0.0)
+        XCTAssertEqual(resetSnap.newOverloads, 0)
+        XCTAssertEqual(resetSnap.lastFrameCount, 0)
+    }
+
+    func testDSPLoadMetricsConcurrentProducerConsumerTSan() {
+        let metrics = DSPLoadMetrics()
+        let totalCycles = 2_000
+        let producerDone = expectation(description: "producer finished")
+        let producerQueue = DispatchQueue(label: "pl.tepper.pluck.test.dsp.producer")
+        let consumerQueue = DispatchQueue(label: "pl.tepper.pluck.test.dsp.consumer")
+
+        var producedOverloads: UInt32 = 0
+        var consumedOverloads: UInt32 = 0
+        let consumerLock = NSLock()
+        var stopConsumer = false
+
+        producerQueue.async {
+            for i in 0..<totalCycles {
+                let isOverload = (i % 25 == 0)
+                let ns: UInt64 = isOverload ? 3_000_000 : 500_000
+                if isOverload {
+                    producedOverloads += 1
+                }
+                metrics.recordRenderCycle(elapsedNanoseconds: ns, frameCount: 128, sampleRate: 48000)
+            }
+            producerDone.fulfill()
+        }
+
+        let consumerGroup = DispatchGroup()
+        consumerGroup.enter()
+        consumerQueue.async {
+            while true {
+                let snap = metrics.consumeSnapshot()
+                consumedOverloads += snap.newOverloads
+                let done = consumerLock.withLock { stopConsumer }
+                if done {
+                    let finalSnap = metrics.consumeSnapshot()
+                    consumedOverloads += finalSnap.newOverloads
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.0005)
+            }
+            consumerGroup.leave()
+        }
+
+        wait(for: [producerDone], timeout: 5.0)
+        consumerLock.withLock { stopConsumer = true }
+        XCTAssertEqual(consumerGroup.wait(timeout: .now() + 5.0), .success)
+        XCTAssertEqual(consumedOverloads, producedOverloads)
+    }
+
+    @MainActor
+    func testCPUMeterModelThrottlingPeakOverloadsAndReset() {
+        let model = CPUMeterModel(textUpdateTickInterval: 4)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertEqual(model.percentText, "—")
+        XCTAssertEqual(model.severity, .idle)
+
+        model.startSession(bufferSize: 128, sampleRate: 48000)
+        XCTAssertTrue(model.isRunning)
+        XCTAssertEqual(model.activeBufferSize, 128)
+        XCTAssertEqual(model.activeSampleRate, 48000)
+
+        // First valid sample publishes immediately.
+        model.update(with: DSPLoadSnapshot(hasSample: true, avgLoad: 0.15, windowPeakLoad: 0.22, newOverloads: 0, lastFrameCount: 128))
+        XCTAssertEqual(model.percentText, "15%")
+        XCTAssertEqual(model.barLoad, 0.15, accuracy: 0.0001)
+        XCTAssertEqual(model.peakLoad, 0.22, accuracy: 0.0001)
+        XCTAssertEqual(model.overloadCount, 0)
+
+        // Intermediate ticks update barLoad and peakLoad immediately, but throttle displayLoad text.
+        model.update(with: DSPLoadSnapshot(hasSample: true, avgLoad: 0.30, windowPeakLoad: 0.45, newOverloads: 0, lastFrameCount: 128))
+        model.update(with: DSPLoadSnapshot(hasSample: true, avgLoad: 0.31, windowPeakLoad: 0.40, newOverloads: 0, lastFrameCount: 128))
+        model.update(with: DSPLoadSnapshot(hasSample: true, avgLoad: 0.32, windowPeakLoad: 0.40, newOverloads: 0, lastFrameCount: 128))
+        XCTAssertEqual(model.percentText, "15%")
+        XCTAssertEqual(model.barLoad, 0.32, accuracy: 0.0001)
+        XCTAssertEqual(model.peakLoad, 0.45, accuracy: 0.0001)
+
+        // 4th tick updates the text readout.
+        model.update(with: DSPLoadSnapshot(hasSample: true, avgLoad: 0.33, windowPeakLoad: 0.40, newOverloads: 0, lastFrameCount: 128))
+        XCTAssertEqual(model.percentText, "33%")
+
+        // Overload publishes immediately without waiting for the throttle interval.
+        model.update(with: DSPLoadSnapshot(hasSample: true, avgLoad: 0.95, windowPeakLoad: 1.12, newOverloads: 1, lastFrameCount: 128))
+        XCTAssertEqual(model.percentText, "95%")
+        XCTAssertEqual(model.overloadCount, 1)
+        XCTAssertTrue(model.hasOverloaded)
+        XCTAssertEqual(model.severity, .critical)
+
+        // Peak/overload reset keeps live barLoad intact.
+        model.clearPeakAndOverloads()
+        XCTAssertEqual(model.overloadCount, 0)
+        XCTAssertFalse(model.hasOverloaded)
+        XCTAssertEqual(model.peakLoad, model.barLoad, accuracy: 0.0001)
+
+        // Full reset returns to dimmed idle state.
+        model.reset()
+        XCTAssertFalse(model.isRunning)
+        XCTAssertEqual(model.percentText, "—")
+        XCTAssertEqual(model.barLoad, 0.0)
+        XCTAssertEqual(model.peakLoad, 0.0)
+        XCTAssertEqual(model.overloadCount, 0)
+        XCTAssertNil(model.activeSampleRate)
+        XCTAssertEqual(model.severity, .idle)
+    }
+
+    func testRampedGainAudioUnitRecordsDSPLoadMetricsOffline() throws {
+        let sampleRate = 48000.0
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2))
+        let metrics = DSPLoadMetrics()
+        let gainPair = try XCTUnwrap(RampedGainAudioUnit.makeNode(initialGainDB: 0.0, dspLoadMetrics: metrics))
+        let gainNode = gainPair.node
+        let gainUnit = gainPair.unit
+
+        XCTAssertEqual(gainUnit.latency, 0.0)
+        XCTAssertEqual(gainUnit.tailTime, 0.0)
+
+        let engine = AVAudioEngine()
+        let src = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            for ch in 0..<abl.count {
+                if let ptr = abl[ch].mData?.assumingMemoryBound(to: Float.self) {
+                    for i in 0..<Int(frameCount) {
+                        ptr[i] = 0.25
+                    }
+                }
+            }
+            return noErr
+        }
+
+        engine.attach(src)
+        engine.attach(gainNode)
+        engine.connect(src, to: gainNode, format: format)
+        engine.connect(gainNode, to: engine.mainMixerNode, format: format)
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: format)
+
+        let blockFrames: AVAudioFrameCount = 256
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: blockFrames)
+        try engine.start()
+        defer { engine.stop() }
+
+        let outBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: blockFrames))
+        for _ in 0..<4 {
+            let status = try engine.renderOffline(blockFrames, to: outBuf)
+            XCTAssertEqual(status, .success)
+        }
+
+        let snap = metrics.consumeSnapshot()
+        XCTAssertTrue(snap.hasSample)
+        XCTAssertEqual(snap.lastFrameCount, blockFrames)
+        XCTAssertGreaterThanOrEqual(snap.avgLoad, 0.0)
+        XCTAssertGreaterThanOrEqual(snap.windowPeakLoad, snap.avgLoad)
+    }
+
+    @MainActor
+    func testAudioEngineManagerCPUMeterLifecycleAndDiagnostics() async {
+        let dev = AudioDevice(
+            deviceID: 1,
+            name: "USB Interface",
+            uid: "cpu-test-iface",
+            inputChannels: 2,
+            outputChannels: 2,
+            sampleRate: 48000,
+            isMultiOutput: false
+        )
+        let hardware = MockAudioHardware(devices: [dev], defaultInputID: dev.deviceID, defaultOutputID: dev.deviceID)
+        let backend = MockAudioBackend()
+        backend.availableSubTypes = [SupportedPlugin.helixNative.componentDescription.componentSubType]
+        backend.returnsStandInUnit = true
+
+        let defaults = makeIsolatedDefaults()
+        let manager = AudioEngineManager(
+            hardware: hardware,
+            backend: backend,
+            microphonePermission: MockMicrophonePermission(),
+            userDefaults: defaults,
+            stateDirectoryURL: nil
+        )
+        manager.selectedBufferSize = 64
+
+        XCTAssertFalse(manager.cpuMeterModel.isRunning)
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Audio DSP Load: Inactive"))
+
+        manager.activate()
+        await waitUntil { manager.activeUnit != nil }
+
+        manager.startEngine()
+        await waitUntil { manager.isRunning }
+
+        XCTAssertTrue(manager.cpuMeterModel.isRunning)
+        XCTAssertEqual(manager.cpuMeterModel.activeBufferSize, 64)
+        XCTAssertEqual(manager.cpuMeterModel.activeSampleRate, 48000)
+
+        let metrics = backend.lastDSPLoadMetrics
+        XCTAssertNotNil(metrics)
+        // 64 frames @ 48 kHz => budget ≈ 1,333,333 ns; inject ~25% load.
+        metrics?.recordRenderCycle(elapsedNanoseconds: 333_333, frameCount: 64, sampleRate: 48000)
+
+        await waitUntil { manager.cpuMeterModel.barLoad > 0.1 }
+        XCTAssertEqual(manager.cpuMeterModel.percentText, "25%")
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Audio DSP Load: avg 25%"))
+
+        manager.stopEngine()
+        XCTAssertFalse(manager.cpuMeterModel.isRunning)
+        XCTAssertEqual(manager.cpuMeterModel.percentText, "—")
+        XCTAssertTrue(manager.buildDiagnosticsReport().contains("Audio DSP Load: Inactive"))
     }
 
     // MARK: - Opt-in Real Hardware Tests

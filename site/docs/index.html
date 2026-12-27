@@ -142,6 +142,7 @@
           <ul>
             <li><strong>Start / Running</strong> (<kbd>⌃</kbd> <kbd>Space</kbd>): toggles the audio engine from the sidebar, title bar, or <strong>Engine</strong> menu.</li>
             <li><strong>VU Meters</strong>: 30 Hz thread-safe input and output meters with RMS/peak readout.</li>
+            <li><strong>CPU / Audio DSP Load Meter</strong>: compact meter on the right side of the title bar (always visible when the sidebar is collapsed) showing real-time render load as a percentage of your buffer budget. Shifts from green (&lt;70%) to orange (70–89%) to red (≥90% or after an overload), and dims to <code>—</code> when stopped so the layout stays fixed. Hover for average, peak, buffer budget (ms), and overload count; click while running to reset the latched peak and overload counter.</li>
             <li><strong>Bypass</strong>: bypasses plugin DSP processing so your dry signal passes through. MIDI forwarding stays active while bypassed so you can queue preset or snapshot changes silently.</li>
             <li><strong>Mute / Panic</strong> (<kbd>⌘</kbd> <kbd>.</kbd>): immediately stops the audio engine and mutes all output.</li>
           </ul>
@@ -307,7 +308,7 @@
           <pre><code>tccutil reset Microphone pl.tepper.Pluck</code></pre>
 
           <h3>Reporting Bugs &amp; Diagnostics</h3>
-          <p>Before opening an issue on <a href="https://github.com/filiptepper/Pluck/issues" rel="noopener noreferrer">GitHub Issues</a>, run <strong>Help → Copy Audio Diagnostics</strong> and paste the report. It includes your macOS and Pluck versions, active/installed plugins, IN/OUT devices, buffer size, <code>Direct</code>/<code>Buffered</code> audio path, estimated latency, output gain, bypass state, startup/auto-reconnect flags, and MIDI status.</p>
+          <p>Before opening an issue on <a href="https://github.com/filiptepper/Pluck/issues" rel="noopener noreferrer">GitHub Issues</a>, run <strong>Help → Copy Audio Diagnostics</strong> and paste the report. It includes your macOS and Pluck versions, active/installed plugins, IN/OUT devices, buffer size, <code>Direct</code>/<code>Buffered</code> audio path, estimated latency, Audio DSP load, output gain, bypass state, startup/auto-reconnect flags, and MIDI status.</p>
         </section>
 
         <section id="changelog" class="docs-section">

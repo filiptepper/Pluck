@@ -45,4 +45,8 @@ static inline uint32_t pluck_atomic_u32_exchange_relaxed(PluckAtomicUInt32 *a, u
     return atomic_exchange_explicit(&a->value, v, memory_order_relaxed);
 }
 
+static inline uint32_t pluck_atomic_u32_fetch_add_relaxed(PluckAtomicUInt32 *a, uint32_t delta) {
+    return atomic_fetch_add_explicit(&a->value, delta, memory_order_relaxed);
+}
+
 #endif /* PluckAtomics_h */

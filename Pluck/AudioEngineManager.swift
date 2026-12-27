@@ -242,6 +242,7 @@ protocol AudioBackendControlling: AnyObject, Sendable {
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        dspLoadMetrics: DSPLoadMetrics,
         outputGainDB: Float,
         preferDirectMode: Bool,
         shouldStart: Bool
@@ -353,6 +354,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        dspLoadMetrics: DSPLoadMetrics,
         outputGainDB: Float,
         preferDirectMode: Bool,
         shouldStart: Bool
@@ -374,6 +376,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
                     subDeviceChannelCounts: subDeviceChannelCounts,
                     bufferSize: bufferSize,
                     ringBuffer: ringBuffer,
+                    dspLoadMetrics: dspLoadMetrics,
                     outputGainDB: outputGainDB,
                     shouldStart: shouldStart
                 )
@@ -395,6 +398,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
                     subDeviceChannelCounts: subDeviceChannelCounts,
                     bufferSize: bufferSize,
                     ringBuffer: ringBuffer,
+                    dspLoadMetrics: dspLoadMetrics,
                     outputGainDB: outputGainDB,
                     shouldStart: shouldStart
                 )
@@ -413,6 +417,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             subDeviceChannelCounts: subDeviceChannelCounts,
             bufferSize: bufferSize,
             ringBuffer: ringBuffer,
+            dspLoadMetrics: dspLoadMetrics,
             outputGainDB: outputGainDB,
             shouldStart: shouldStart
         )
@@ -429,6 +434,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        dspLoadMetrics: DSPLoadMetrics,
         outputGainDB: Float,
         shouldStart: Bool
     ) throws {
@@ -439,6 +445,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
 
         ringBuffer.setTargetBufferSize(bufferSize)
         ringBuffer.reset(prefillFrames: 0)
+        dspLoadMetrics.reset()
 
         // Bind output hardware device FIRST before touching inputNode so CoreAudio does not
         // bind inputNode to the macOS default input and create a hidden aggregate device.
@@ -548,7 +555,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
 
         newEngine.connect(inputNode, to: selectPair.node, fromBus: 0, toBus: 0, format: hwInputFormat)
         newEngine.connect(selectPair.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
-        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB) {
+        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB, dspLoadMetrics: dspLoadMetrics) {
             self.gainNode = gain.node
             self.gainUnit = gain.unit
             newEngine.attach(gain.node)
@@ -595,6 +602,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         subDeviceChannelCounts: [Int]?,
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
+        dspLoadMetrics: DSPLoadMetrics,
         outputGainDB: Float,
         shouldStart: Bool
     ) throws {
@@ -606,6 +614,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         let prefill = AudioRingBuffer.targetLatencyFrames(for: bufferSize)
         ringBuffer.setTargetBufferSize(bufferSize)
         ringBuffer.reset(prefillFrames: prefill)
+        dspLoadMetrics.reset()
 
         if let outputUnit = newEngine.outputNode.audioUnit {
             var deviceID = targetOutputDeviceID
@@ -678,7 +687,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         newEngine.attach(srcNode)
 
         newEngine.connect(srcNode, to: au, fromBus: 0, toBus: 0, format: monoFormat)
-        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB) {
+        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB, dspLoadMetrics: dspLoadMetrics) {
             self.gainNode = gain.node
             self.gainUnit = gain.unit
             newEngine.attach(gain.node)
@@ -780,6 +789,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
     private let hardware: AudioHardwareProviding
     private let backend: AudioBackendControlling
     private let ringBuffer: AudioRingBuffer
+    private let dspLoadMetrics: DSPLoadMetrics
     private let midiManager: MIDIManager
     private let logger = Logger(subsystem: "pl.tepper.Pluck", category: "AudioEngine")
 
@@ -797,6 +807,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
         hardware: AudioHardwareProviding,
         backend: AudioBackendControlling,
         ringBuffer: AudioRingBuffer,
+        dspLoadMetrics: DSPLoadMetrics,
         midiManager: MIDIManager,
         initialOutputGainDB: Float
     ) {
@@ -804,6 +815,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
         self.hardware = hardware
         self.backend = backend
         self.ringBuffer = ringBuffer
+        self.dspLoadMetrics = dspLoadMetrics
         self.midiManager = midiManager
         self.currentOutputGainDB = initialOutputGainDB
     }
@@ -1053,6 +1065,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
                 subDeviceChannelCounts: subChannelCounts,
                 bufferSize: snapshot.bufferSize,
                 ringBuffer: ringBuffer,
+                dspLoadMetrics: dspLoadMetrics,
                 outputGainDB: self.currentOutputGainDB,
                 preferDirectMode: preferDirectMode,
                 shouldStart: true
@@ -1080,6 +1093,7 @@ private final class AudioQueueWorker: @unchecked Sendable {
                     latencyMs: totalLatencyMs,
                     pluginLatencyMs: auLatencyMs,
                     transportMode: transportMode,
+                    bufferSize: activeBuf,
                     sampleRate: targetSampleRate
                 )
             }
@@ -1145,6 +1159,7 @@ final class NotificationObserverToken: @unchecked Sendable {
 @MainActor
 public final class AudioEngineManager: ObservableObject {
     public let meterModel = AudioMeterModel()
+    public let cpuMeterModel = CPUMeterModel()
     public let outputGainModel: OutputGainModel
     public let midiManager: MIDIManager
 
@@ -1272,12 +1287,14 @@ public final class AudioEngineManager: ObservableObject {
     private let logger = Logger(subsystem: "pl.tepper.Pluck", category: "AudioEngine")
 
     private let ringBuffer = AudioRingBuffer(capacity: 16384)
+    private let dspLoadMetrics = DSPLoadMetrics()
     private lazy var worker: AudioQueueWorker = {
         AudioQueueWorker(
             owner: self,
             hardware: hardware,
             backend: backendInstance,
             ringBuffer: ringBuffer,
+            dspLoadMetrics: dspLoadMetrics,
             midiManager: midiManager,
             initialOutputGainDB: outputGainModel.gainDB
         )
@@ -1777,6 +1794,7 @@ public final class AudioEngineManager: ObservableObject {
         - Buffer Size: \(selectedBufferSize) samples
         - Audio Path: \(activeTransportMode?.diagnosticsText ?? "Inactive")
         - Est. Round-Trip Latency: \(latencyText) (Plugin: \(pluginLatencyText))\(activeSampleRate.map { String(format: "\n        - Active Sample Rate: %d Hz", Int($0.rounded())) } ?? "")
+        - Audio DSP Load: \(cpuMeterModel.diagnosticsSummary)
         - Output Gain: \(OutputGain.formattedDB(outputGainModel.gainDB))
         - Bypassed: \(isBypassed)
         - Startup: Full Screen=\(userDefaults.bool(forKey: StartupPreferenceKeys.openInFullScreen)), Auto-Start Engine=\(userDefaults.bool(forKey: StartupPreferenceKeys.autoStartEngine)), Auto-Reconnect Audio=\(StartupPreferenceKeys.isAutoReconnectEnabled(in: userDefaults))
@@ -1871,6 +1889,7 @@ public final class AudioEngineManager: ObservableObject {
         latencyMs: Double,
         pluginLatencyMs: Double,
         transportMode: AudioTransportMode,
+        bufferSize: UInt32,
         sampleRate: Double
     ) {
         defer { engineStartCallbackObserver?() }
@@ -1883,6 +1902,7 @@ public final class AudioEngineManager: ObservableObject {
         self.pluginLatencyMs = pluginLatencyMs
         activeTransportMode = transportMode
         activeSampleRate = sampleRate
+        cpuMeterModel.startSession(bufferSize: bufferSize, sampleRate: sampleRate)
         beginActivityAssertion()
         startMeterTimer()
         engineState = .running
@@ -2342,6 +2362,8 @@ public final class AudioEngineManager: ObservableObject {
                 let (inRMS, inPeak) = self.ringBuffer.consumeInputMetrics()
                 let (outRMS, outPeak) = self.ringBuffer.consumeOutputMetrics()
                 self.meterModel.update(inputRMS: inRMS, inputPeak: inPeak, outputRMS: outRMS, outputPeak: outPeak)
+                let dspSnapshot = self.dspLoadMetrics.consumeSnapshot()
+                self.cpuMeterModel.update(with: dspSnapshot)
             }
         }
     }
@@ -2350,5 +2372,6 @@ public final class AudioEngineManager: ObservableObject {
         meterTimer?.invalidate()
         meterTimer = nil
         meterModel.reset()
+        cpuMeterModel.reset()
     }
 }

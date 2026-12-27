@@ -520,11 +520,14 @@ private struct TitleBarToolbar: ViewModifier {
                     .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .principal) { pluginSwitcher }
                     .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .primaryAction) { cpuMeter }
+                    .sharedBackgroundVisibility(.hidden)
             }
         } else {
             content.toolbar {
                 ToolbarItemGroup(placement: .navigation) { buttons }
                 ToolbarItem(placement: .principal) { pluginSwitcher }
+                ToolbarItem(placement: .primaryAction) { cpuMeter }
             }
         }
     }
@@ -544,5 +547,9 @@ private struct TitleBarToolbar: ViewModifier {
         if manager.canSwitchPlugins {
             PluginSwitcherButtons(manager: manager)
         }
+    }
+
+    @ViewBuilder private var cpuMeter: some View {
+        CPUMeterButton(model: manager.cpuMeterModel)
     }
 }
