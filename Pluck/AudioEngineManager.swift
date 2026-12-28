@@ -268,12 +268,15 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
     private var engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode?
     private var inputSelectNode: AVAudioUnitEffect?
-    private var inputSelectUnit: InputChannelSelectAudioUnit?
     private var inputGainNode: AVAudioUnitEffect?
     private var inputGainUnit: InputGainAudioUnit?
     private var gainNode: AVAudioUnitEffect?
     private var gainUnit: RampedGainAudioUnit?
     private var inputCapturer: AudioInputCapturer?
+
+    deinit {
+        stopAll()
+    }
 
     var activeEngineID: ObjectIdentifier? { ObjectIdentifier(engine) }
     var isEngineRunning: Bool { engine.isRunning }
@@ -310,49 +313,23 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
 
         let hardwareFormat = newEngine.outputNode.outputFormat(forBus: 0)
         let sampleRate = hardwareFormat.sampleRate > 0 ? hardwareFormat.sampleRate : 48000.0
-        guard let monoFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
-              let stereoFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 2, interleaved: false) else {
+        guard let (monoFormat, stereoFormat) = try? Self.makeMonoStereoFormats(sampleRate: sampleRate) else {
             return
         }
 
-        if let oldEngine = audioUnit.engine, oldEngine !== newEngine {
-            oldEngine.detach(audioUnit)
-        }
-        if audioUnit.engine !== newEngine {
-            newEngine.attach(audioUnit)
-        }
-
-        let ringPtr = Unmanaged.passUnretained(ringBuffer)
-        let srcNode = AVAudioSourceNode(format: monoFormat) { _, _, frameCount, audioBufferList -> OSStatus in
-            let rb = ringPtr.takeUnretainedValue()
-            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            if let buffer = abl.first, let ptr = buffer.mData?.assumingMemoryBound(to: Float.self) {
-                rb.read(into: ptr, count: Int(frameCount))
-            }
-            return noErr
-        }
-        self.sourceNode = srcNode
-        newEngine.attach(srcNode)
-
-        if let inGain = InputGainAudioUnit.makeNode(initialGainDB: inputGainDB, isMuted: inputMuted, ringBuffer: nil) {
-            self.inputGainNode = inGain.node
-            self.inputGainUnit = inGain.unit
-            newEngine.attach(inGain.node)
-            newEngine.connect(srcNode, to: inGain.node, fromBus: 0, toBus: 0, format: monoFormat)
-            newEngine.connect(inGain.node, to: audioUnit, fromBus: 0, toBus: 0, format: monoFormat)
-        } else {
-            newEngine.connect(srcNode, to: audioUnit, fromBus: 0, toBus: 0, format: monoFormat)
-        }
-        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB) {
-            self.gainNode = gain.node
-            self.gainUnit = gain.unit
-            newEngine.attach(gain.node)
-            newEngine.connect(audioUnit, to: gain.node, fromBus: 0, toBus: 0, format: stereoFormat)
-            newEngine.connect(gain.node, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
-        } else {
-            newEngine.connect(audioUnit, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
-        }
-        newEngine.connect(newEngine.mainMixerNode, to: newEngine.outputNode, format: stereoFormat)
+        let srcNode = makeRingBufferSourceNode(format: monoFormat, ringBuffer: ringBuffer)
+        attachProcessingChain(
+            in: newEngine,
+            upstreamNode: srcNode,
+            audioUnit: audioUnit,
+            monoFormat: monoFormat,
+            stereoFormat: stereoFormat,
+            inputGainDB: inputGainDB,
+            inputMuted: inputMuted,
+            outputGainDB: outputGainDB,
+            inputMeterRingBuffer: nil,
+            dspLoadMetrics: nil
+        )
         newEngine.prepare()
     }
 
@@ -476,29 +453,14 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             throw NSError(domain: "LiveAudioBackend", code: -10, userInfo: [NSLocalizedDescriptionKey: "Output audio unit unavailable for direct mode."])
         }
 
-        var outDeviceID = targetOutputDeviceID
-        let deviceSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let outDevStatus = AudioUnitSetProperty(
-            outputUnit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &outDeviceID,
-            deviceSize
+        try bindOutputDevice(
+            on: outputUnit,
+            deviceID: targetOutputDeviceID,
+            totalOutputChannels: totalOutputChannels,
+            subDeviceChannelCounts: subDeviceChannelCounts
         )
-        guard outDevStatus == noErr else {
-            throw NSError(domain: "LiveAudioBackend", code: Int(outDevStatus), userInfo: [NSLocalizedDescriptionKey: "Failed to bind output device (\(outDevStatus))."])
-        }
 
-        if totalOutputChannels > 0 {
-            var channelMap = CoreAudioHelper.createOutputChannelMap(
-                totalChannels: totalOutputChannels,
-                subDeviceChannelCounts: subDeviceChannelCounts
-            )
-            let mapSize = UInt32(MemoryLayout<Int32>.size * channelMap.count)
-            _ = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 0, &channelMap, mapSize)
-        }
-
+        let deviceSize = UInt32(MemoryLayout<AudioDeviceID>.size)
         let inputNode = newEngine.inputNode
         if let inputUnit = inputNode.audioUnit {
             var currentInputDevice: AudioDeviceID = 0
@@ -544,29 +506,13 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             throw NSError(domain: "LiveAudioBackend", code: -15, userInfo: [NSLocalizedDescriptionKey: "Unsupported direct input PCM format."])
         }
 
-        guard let monoFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: targetSampleRate,
-            channels: 1,
-            interleaved: false
-        ),
-        let stereoFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: targetSampleRate,
-            channels: 2,
-            interleaved: false
-        ) else {
-            throw NSError(domain: "LiveAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to create PCM audio formats."])
-        }
+        let (monoFormat, stereoFormat) = try Self.makeMonoStereoFormats(sampleRate: targetSampleRate)
 
         let inGain = InputGainAudioUnit.makeNode(
             initialGainDB: inputGainDB,
             isMuted: inputMuted,
             ringBuffer: ringBuffer
         )
-        self.inputGainNode = inGain?.node
-        self.inputGainUnit = inGain?.unit
-
         let selectPair = try InputChannelSelectAudioUnit.makeNode(
             inputFormat: hwInputFormat,
             monoFormat: monoFormat,
@@ -574,56 +520,32 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             ringBuffer: inGain == nil ? ringBuffer : nil
         )
         self.inputSelectNode = selectPair.node
-        self.inputSelectUnit = selectPair.unit
-
-        if let oldEngine = au.engine, oldEngine !== newEngine {
-            oldEngine.detach(au)
-        }
         newEngine.attach(selectPair.node)
-        if let inGain {
-            newEngine.attach(inGain.node)
-        }
-        if au.engine !== newEngine {
-            newEngine.attach(au)
-        }
-
         newEngine.connect(inputNode, to: selectPair.node, fromBus: 0, toBus: 0, format: hwInputFormat)
-        if let inGain {
-            newEngine.connect(selectPair.node, to: inGain.node, fromBus: 0, toBus: 0, format: monoFormat)
-            newEngine.connect(inGain.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
-        } else {
-            newEngine.connect(selectPair.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
-        }
-        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB, dspLoadMetrics: dspLoadMetrics) {
-            self.gainNode = gain.node
-            self.gainUnit = gain.unit
-            newEngine.attach(gain.node)
-            newEngine.connect(au, to: gain.node, fromBus: 0, toBus: 0, format: stereoFormat)
-            newEngine.connect(gain.node, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
-        } else {
-            newEngine.connect(au, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
-        }
-        newEngine.connect(newEngine.mainMixerNode, to: newEngine.outputNode, format: stereoFormat)
 
-        let ringPtr = Unmanaged.passUnretained(ringBuffer)
-        newEngine.mainMixerNode.removeTap(onBus: 0)
-        newEngine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-            let rb = ringPtr.takeUnretainedValue()
-            let (rms, peak) = Self.calculateMetrics(buffer: buffer)
-            rb.recordOutputMetrics(rms: rms, peak: peak)
-        }
-
+        attachProcessingChain(
+            in: newEngine,
+            upstreamNode: selectPair.node,
+            audioUnit: au,
+            monoFormat: monoFormat,
+            stereoFormat: stereoFormat,
+            existingInputGain: inGain,
+            inputGainDB: inputGainDB,
+            inputMuted: inputMuted,
+            outputGainDB: outputGainDB,
+            inputMeterRingBuffer: ringBuffer,
+            dspLoadMetrics: dspLoadMetrics
+        )
+        installOutputMetricsTap(on: newEngine, ringBuffer: ringBuffer)
         newEngine.prepare()
 
         // Only apply on output scope in direct mode so input bus 1 is never affected.
-        if totalOutputChannels > 0 {
-            var channelMap = CoreAudioHelper.createOutputChannelMap(
-                totalChannels: totalOutputChannels,
-                subDeviceChannelCounts: subDeviceChannelCounts
-            )
-            let mapSize = UInt32(MemoryLayout<Int32>.size * channelMap.count)
-            _ = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 0, &channelMap, mapSize)
-        }
+        applyOutputChannelMap(
+            to: outputUnit,
+            totalOutputChannels: totalOutputChannels,
+            subDeviceChannelCounts: subDeviceChannelCounts,
+            includeGlobalScope: false
+        )
 
         if shouldStart {
             try newEngine.start()
@@ -658,28 +580,12 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         dspLoadMetrics.reset()
 
         if let outputUnit = newEngine.outputNode.audioUnit {
-            var deviceID = targetOutputDeviceID
-            let deviceSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-            let devStatus = AudioUnitSetProperty(
-                outputUnit,
-                kAudioOutputUnitProperty_CurrentDevice,
-                kAudioUnitScope_Global,
-                0,
-                &deviceID,
-                deviceSize
+            try bindOutputDevice(
+                on: outputUnit,
+                deviceID: targetOutputDeviceID,
+                totalOutputChannels: totalOutputChannels,
+                subDeviceChannelCounts: subDeviceChannelCounts
             )
-            guard devStatus == noErr else {
-                throw NSError(domain: "LiveAudioBackend", code: Int(devStatus), userInfo: [NSLocalizedDescriptionKey: "Failed to bind output device (\(devStatus))."])
-            }
-
-            if totalOutputChannels > 0 {
-                var channelMap = CoreAudioHelper.createOutputChannelMap(
-                    totalChannels: totalOutputChannels,
-                    subDeviceChannelCounts: subDeviceChannelCounts
-                )
-                let mapSize = UInt32(MemoryLayout<Int32>.size * channelMap.count)
-                _ = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 0, &channelMap, mapSize)
-            }
         }
 
         let inGain = InputGainAudioUnit.makeNode(
@@ -687,8 +593,6 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             isMuted: inputMuted,
             ringBuffer: ringBuffer
         )
-        self.inputGainNode = inGain?.node
-        self.inputGainUnit = inGain?.unit
 
         let capturer = try AudioInputCapturer(
             deviceID: inputDeviceID,
@@ -701,76 +605,33 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         )
         self.inputCapturer = capturer
 
-        if let oldEngine = au.engine, oldEngine !== newEngine {
-            oldEngine.detach(au)
-        }
-        if au.engine !== newEngine {
-            newEngine.attach(au)
-        }
+        let (monoFormat, stereoFormat) = try Self.makeMonoStereoFormats(sampleRate: targetSampleRate)
+        let srcNode = makeRingBufferSourceNode(format: monoFormat, ringBuffer: ringBuffer)
 
-        guard let monoFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: targetSampleRate,
-            channels: 1,
-            interleaved: false
-        ),
-        let stereoFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: targetSampleRate,
-            channels: 2,
-            interleaved: false
-        ) else {
-            throw NSError(domain: "LiveAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to create PCM audio formats."])
-        }
-
-        // Unmanaged pointer is safe because stopAll() always stops the engine before ringBuffer can reset or deallocate.
-        let ringPtr = Unmanaged.passUnretained(ringBuffer)
-        let srcNode = AVAudioSourceNode(format: monoFormat) { _, _, frameCount, audioBufferList -> OSStatus in
-            let rb = ringPtr.takeUnretainedValue()
-            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
-            if let buffer = abl.first, let ptr = buffer.mData?.assumingMemoryBound(to: Float.self) {
-                rb.read(into: ptr, count: Int(frameCount))
-            }
-            return noErr
-        }
-        self.sourceNode = srcNode
-        newEngine.attach(srcNode)
-
-        if let inGain {
-            newEngine.attach(inGain.node)
-            newEngine.connect(srcNode, to: inGain.node, fromBus: 0, toBus: 0, format: monoFormat)
-            newEngine.connect(inGain.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
-        } else {
-            newEngine.connect(srcNode, to: au, fromBus: 0, toBus: 0, format: monoFormat)
-        }
-        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB, dspLoadMetrics: dspLoadMetrics) {
-            self.gainNode = gain.node
-            self.gainUnit = gain.unit
-            newEngine.attach(gain.node)
-            newEngine.connect(au, to: gain.node, fromBus: 0, toBus: 0, format: stereoFormat)
-            newEngine.connect(gain.node, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
-        } else {
-            newEngine.connect(au, to: newEngine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
-        }
-        newEngine.connect(newEngine.mainMixerNode, to: newEngine.outputNode, format: stereoFormat)
-
-        newEngine.mainMixerNode.removeTap(onBus: 0)
-        newEngine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-            let rb = ringPtr.takeUnretainedValue()
-            let (rms, peak) = Self.calculateMetrics(buffer: buffer)
-            rb.recordOutputMetrics(rms: rms, peak: peak)
-        }
-
+        attachProcessingChain(
+            in: newEngine,
+            upstreamNode: srcNode,
+            audioUnit: au,
+            monoFormat: monoFormat,
+            stereoFormat: stereoFormat,
+            existingInputGain: inGain,
+            inputGainDB: inputGainDB,
+            inputMuted: inputMuted,
+            outputGainDB: outputGainDB,
+            inputMeterRingBuffer: ringBuffer,
+            dspLoadMetrics: dspLoadMetrics
+        )
+        installOutputMetricsTap(on: newEngine, ringBuffer: ringBuffer)
         newEngine.prepare()
 
-        if let outputUnit = newEngine.outputNode.audioUnit, totalOutputChannels > 0 {
-            var channelMap = CoreAudioHelper.createOutputChannelMap(
-                totalChannels: totalOutputChannels,
-                subDeviceChannelCounts: subDeviceChannelCounts
+        // Buffered mode owns no input bus on outputNode, so mirror the channel map onto global scope too.
+        if let outputUnit = newEngine.outputNode.audioUnit {
+            applyOutputChannelMap(
+                to: outputUnit,
+                totalOutputChannels: totalOutputChannels,
+                subDeviceChannelCounts: subDeviceChannelCounts,
+                includeGlobalScope: true
             )
-            let mapSize = UInt32(MemoryLayout<Int32>.size * channelMap.count)
-            _ = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 0, &channelMap, mapSize)
-            _ = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Global, 0, &channelMap, mapSize)
         }
 
         if shouldStart {
@@ -781,6 +642,144 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
                 capturer.stop()
                 throw error
             }
+        }
+    }
+
+    private static func makeMonoStereoFormats(sampleRate: Float64) throws -> (mono: AVAudioFormat, stereo: AVAudioFormat) {
+        guard let monoFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: false
+        ),
+        let stereoFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: 2,
+            interleaved: false
+        ) else {
+            throw NSError(domain: "LiveAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to create PCM audio formats."])
+        }
+        return (monoFormat, stereoFormat)
+    }
+
+    private func makeRingBufferSourceNode(format: AVAudioFormat, ringBuffer: AudioRingBuffer) -> AVAudioSourceNode {
+        // Unmanaged pointer is safe because stopAll() (and deinit) stops the engine before ringBuffer can reset or deallocate.
+        let ringPtr = Unmanaged.passUnretained(ringBuffer)
+        let srcNode = AVAudioSourceNode(format: format) { _, _, frameCount, audioBufferList -> OSStatus in
+            let rb = ringPtr.takeUnretainedValue()
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            if let buffer = abl.first, let ptr = buffer.mData?.assumingMemoryBound(to: Float.self) {
+                rb.read(into: ptr, count: Int(frameCount))
+            }
+            return noErr
+        }
+        self.sourceNode = srcNode
+        return srcNode
+    }
+
+    private func attachProcessingChain(
+        in engine: AVAudioEngine,
+        upstreamNode: AVAudioNode,
+        audioUnit au: AVAudioUnit,
+        monoFormat: AVAudioFormat,
+        stereoFormat: AVAudioFormat,
+        existingInputGain: (node: AVAudioUnitEffect, unit: InputGainAudioUnit)? = nil,
+        inputGainDB: Float,
+        inputMuted: Bool,
+        outputGainDB: Float,
+        inputMeterRingBuffer: AudioRingBuffer?,
+        dspLoadMetrics: DSPLoadMetrics?
+    ) {
+        if let oldEngine = au.engine, oldEngine !== engine {
+            oldEngine.detach(au)
+        }
+        if upstreamNode.engine !== engine {
+            engine.attach(upstreamNode)
+        }
+        if au.engine !== engine {
+            engine.attach(au)
+        }
+
+        let inGain = existingInputGain ?? InputGainAudioUnit.makeNode(
+            initialGainDB: inputGainDB,
+            isMuted: inputMuted,
+            ringBuffer: inputMeterRingBuffer
+        )
+        if let inGain {
+            self.inputGainNode = inGain.node
+            self.inputGainUnit = inGain.unit
+            engine.attach(inGain.node)
+            engine.connect(upstreamNode, to: inGain.node, fromBus: 0, toBus: 0, format: monoFormat)
+            engine.connect(inGain.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        } else {
+            engine.connect(upstreamNode, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        }
+
+        if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB, dspLoadMetrics: dspLoadMetrics) {
+            self.gainNode = gain.node
+            self.gainUnit = gain.unit
+            engine.attach(gain.node)
+            engine.connect(au, to: gain.node, fromBus: 0, toBus: 0, format: stereoFormat)
+            engine.connect(gain.node, to: engine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        } else {
+            engine.connect(au, to: engine.mainMixerNode, fromBus: 0, toBus: 0, format: stereoFormat)
+        }
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: stereoFormat)
+    }
+
+    private func installOutputMetricsTap(on engine: AVAudioEngine, ringBuffer: AudioRingBuffer) {
+        let ringPtr = Unmanaged.passUnretained(ringBuffer)
+        engine.mainMixerNode.removeTap(onBus: 0)
+        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+            let rb = ringPtr.takeUnretainedValue()
+            let (rms, peak) = Self.calculateMetrics(buffer: buffer)
+            rb.recordOutputMetrics(rms: rms, peak: peak)
+        }
+    }
+
+    private func bindOutputDevice(
+        on outputUnit: AudioUnit,
+        deviceID: AudioDeviceID,
+        totalOutputChannels: Int,
+        subDeviceChannelCounts: [Int]?
+    ) throws {
+        var outDeviceID = deviceID
+        let deviceSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let devStatus = AudioUnitSetProperty(
+            outputUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &outDeviceID,
+            deviceSize
+        )
+        guard devStatus == noErr else {
+            throw NSError(domain: "LiveAudioBackend", code: Int(devStatus), userInfo: [NSLocalizedDescriptionKey: "Failed to bind output device (\(devStatus))."])
+        }
+        applyOutputChannelMap(
+            to: outputUnit,
+            totalOutputChannels: totalOutputChannels,
+            subDeviceChannelCounts: subDeviceChannelCounts,
+            includeGlobalScope: false
+        )
+    }
+
+    private func applyOutputChannelMap(
+        to outputUnit: AudioUnit,
+        totalOutputChannels: Int,
+        subDeviceChannelCounts: [Int]?,
+        includeGlobalScope: Bool
+    ) {
+        guard totalOutputChannels > 0 else { return }
+        var channelMap = CoreAudioHelper.createOutputChannelMap(
+            totalChannels: totalOutputChannels,
+            subDeviceChannelCounts: subDeviceChannelCounts
+        )
+        let mapSize = UInt32(MemoryLayout<Int32>.size * channelMap.count)
+        _ = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Output, 0, &channelMap, mapSize)
+        if includeGlobalScope {
+            _ = AudioUnitSetProperty(outputUnit, kAudioOutputUnitProperty_ChannelMap, kAudioUnitScope_Global, 0, &channelMap, mapSize)
         }
     }
 
@@ -806,7 +805,6 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         engine.reset()
         sourceNode = nil
         inputSelectNode = nil
-        inputSelectUnit = nil
         inputGainNode = nil
         inputGainUnit = nil
         gainNode = nil
@@ -838,7 +836,6 @@ private struct RoutingSnapshot: Sendable {
     let output: AudioDevice?
     let inputChannel: Int
     let bufferSize: UInt32
-    let isBypassed: Bool
 }
 
 /// Carries a value across a concurrency boundary that the compiler cannot verify.
@@ -1113,18 +1110,104 @@ private final class AudioQueueWorker: @unchecked Sendable {
             captureSampleRate = input.sampleRate > 0 ? input.sampleRate : targetSampleRate
         }
 
-        if abs(captureSampleRate - targetSampleRate) > 1.0 {
-            if hardware.setNominalSampleRate(deviceID: input.deviceID, sampleRate: targetSampleRate) {
-                for _ in 0..<12 {
-                    Thread.sleep(forTimeInterval: 0.025)
-                    guard configVersion == version, desiredRunning else { return }
-                    let updated = hardware.getNominalSampleRate(deviceID: input.deviceID)
-                    if abs(updated - targetSampleRate) <= 1.0 {
-                        captureSampleRate = updated
-                        break
-                    }
-                }
-            }
+        if abs(captureSampleRate - targetSampleRate) > 1.0,
+           hardware.setNominalSampleRate(deviceID: input.deviceID, sampleRate: targetSampleRate) {
+            waitForInputSampleRateMatch(
+                version: version,
+                input: input,
+                output: output,
+                targetDeviceID: targetDeviceID,
+                subChannelCounts: subChannelCounts,
+                targetSampleRate: targetSampleRate,
+                fallbackCaptureSampleRate: captureSampleRate,
+                snapshot: snapshot,
+                attemptsRemaining: 12
+            )
+            return
+        }
+
+        finishConfigureAndRun(
+            version: version,
+            input: input,
+            output: output,
+            targetDeviceID: targetDeviceID,
+            subChannelCounts: subChannelCounts,
+            targetSampleRate: targetSampleRate,
+            captureSampleRate: captureSampleRate,
+            snapshot: snapshot
+        )
+    }
+
+    private func waitForInputSampleRateMatch(
+        version: Int,
+        input: AudioDevice,
+        output: AudioDevice,
+        targetDeviceID: AudioDeviceID,
+        subChannelCounts: [Int]?,
+        targetSampleRate: Float64,
+        fallbackCaptureSampleRate: Float64,
+        snapshot: RoutingSnapshot,
+        attemptsRemaining: Int
+    ) {
+        guard configVersion == version, desiredRunning else {
+            teardownHardware()
+            return
+        }
+        let updated = hardware.getNominalSampleRate(deviceID: input.deviceID)
+        if abs(updated - targetSampleRate) <= 1.0 {
+            finishConfigureAndRun(
+                version: version,
+                input: input,
+                output: output,
+                targetDeviceID: targetDeviceID,
+                subChannelCounts: subChannelCounts,
+                targetSampleRate: targetSampleRate,
+                captureSampleRate: updated,
+                snapshot: snapshot
+            )
+            return
+        }
+        guard attemptsRemaining > 0 else {
+            finishConfigureAndRun(
+                version: version,
+                input: input,
+                output: output,
+                targetDeviceID: targetDeviceID,
+                subChannelCounts: subChannelCounts,
+                targetSampleRate: targetSampleRate,
+                captureSampleRate: fallbackCaptureSampleRate,
+                snapshot: snapshot
+            )
+            return
+        }
+        audioQueue.asyncAfter(deadline: .now() + .milliseconds(25)) { [weak self] in
+            self?.waitForInputSampleRateMatch(
+                version: version,
+                input: input,
+                output: output,
+                targetDeviceID: targetDeviceID,
+                subChannelCounts: subChannelCounts,
+                targetSampleRate: targetSampleRate,
+                fallbackCaptureSampleRate: fallbackCaptureSampleRate,
+                snapshot: snapshot,
+                attemptsRemaining: attemptsRemaining - 1
+            )
+        }
+    }
+
+    private func finishConfigureAndRun(
+        version: Int,
+        input: AudioDevice,
+        output: AudioDevice,
+        targetDeviceID: AudioDeviceID,
+        subChannelCounts: [Int]?,
+        targetSampleRate: Float64,
+        captureSampleRate: Float64,
+        snapshot: RoutingSnapshot
+    ) {
+        guard configVersion == version, desiredRunning else {
+            teardownHardware()
+            return
         }
 
         let totalOutputChannels = hardware.getChannelCount(deviceID: targetDeviceID, isInput: false)
@@ -1227,6 +1310,35 @@ private final class AudioQueueWorker: @unchecked Sendable {
     }
 }
 
+/// RAII wrapper ensuring `ProcessInfo.endActivity` always runs even if the owning manager
+/// is deallocated without an explicit `stopEngine()` call.
+private final class ActivityAssertion: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var token: NSObjectProtocol?
+
+    init(reason: String) {
+        self.token = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled],
+            reason: reason
+        )
+    }
+
+    func end() {
+        let current = lock.withLock { () -> NSObjectProtocol? in
+            let existing = token
+            token = nil
+            return existing
+        }
+        if let current {
+            ProcessInfo.processInfo.endActivity(current)
+        }
+    }
+
+    deinit {
+        end()
+    }
+}
+
 /// Token managing the lifetime of a block-based `NotificationCenter` observer.
 /// Safe to release from any thread.
 final class NotificationObserverToken: @unchecked Sendable {
@@ -1263,9 +1375,10 @@ public final class AudioEngineManager: ObservableObject {
 
     /// Called instead of switching in place when the requested plugin differs from the one this
     /// process has loaded. The new selection and the current plugin's state are saved first;
-    /// the handler relaunches Pluck, which then loads the new plugin. When nil, switching
-    /// happens in place.
-    public var relaunchHandler: (@MainActor () -> Void)? = nil
+    /// the handler relaunches Pluck (returning `true` on success), which then loads the new plugin.
+    /// If it returns `false`, Pluck rolls back the saved selection and surfaces an error.
+    /// When nil, switching happens in place.
+    public var relaunchHandler: (@MainActor () -> Bool)? = nil
     @Published public private(set) var availableDevices: [AudioDevice] = []
     @Published public private(set) var disconnectedInputDevice: DisconnectedAudioDevice? = nil
     @Published public private(set) var disconnectedOutputDevice: DisconnectedAudioDevice? = nil
@@ -1414,7 +1527,8 @@ public final class AudioEngineManager: ObservableObject {
     private var allowFallbackOnLoadFailure = false
     private var pendingReconfigWorkItem: DispatchWorkItem?
     private var meterTimer: Timer?
-    private var activityToken: NSObjectProtocol? = nil
+    private var activityAssertion: ActivityAssertion? = nil
+    private var didTerminateStop = false
     private var deviceListenerToken: DeviceListenerToken?
     private var engineConfigObserver: NotificationObserverToken?
 
@@ -1473,7 +1587,11 @@ public final class AudioEngineManager: ObservableObject {
         if suppressedForSwitch {
             userDefaults.set(false, forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
         }
-        self.launchedFromPluginSwitch = suppressedForSwitch
+        let stoppedFromLiveSwitch = userDefaults.bool(forKey: StartupPreferenceKeys.stoppedFromLiveOnPluginSwitch)
+        if stoppedFromLiveSwitch {
+            userDefaults.set(false, forKey: StartupPreferenceKeys.stoppedFromLiveOnPluginSwitch)
+        }
+        self.launchedFromPluginSwitch = stoppedFromLiveSwitch
         self.pendingLaunchAutoStart = userDefaults.bool(forKey: StartupPreferenceKeys.autoStartEngine) && !suppressedForSwitch
 
         let defaultInID = hardware.getDefaultDeviceID(isInput: true)
@@ -1491,7 +1609,7 @@ public final class AudioEngineManager: ObservableObject {
             self.selectedInputChannel = ch
         }
         if let buf = savedBufferSize, buf > 0 {
-            self.selectedBufferSize = UInt32(buf)
+            self.selectedBufferSize = UInt32(clamping: min(max(32, buf), 4096))
         }
         if let bypass = savedBypass {
             self.isBypassed = bypass
@@ -1628,21 +1746,33 @@ public final class AudioEngineManager: ObservableObject {
         savePluginState()
 
         if let loaded = pluginLoadedInProcess, loaded != plugin, let relaunch = relaunchHandler {
+            let previousSelectedPlugin = selectedPlugin
+            let previousSavedPlugin = userDefaults.object(forKey: Keys.selectedPlugin)
+            let previousSuppressAutoStart = userDefaults.object(forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
+            let previousStoppedFromLive = userDefaults.object(forKey: StartupPreferenceKeys.stoppedFromLiveOnPluginSwitch)
+            let previousSkipDonation = userDefaults.object(forKey: DonationPromptKeys.skipLaunchCountOnNextLaunch)
+
             selectedPlugin = plugin
             userDefaults.set(plugin.rawValue, forKey: Keys.selectedPlugin)
             userDefaults.set(true, forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
+            userDefaults.set(wasRunningOrStarting, forKey: StartupPreferenceKeys.stoppedFromLiveOnPluginSwitch)
             DonationPromptController.markInternalRelaunch(in: userDefaults)
             logger.info("Relaunching to switch from \(loaded.displayName, privacy: .public) to \(plugin.displayName, privacy: .public)")
-            relaunch()
+
+            if !relaunch() {
+                isSuppressingDidSet = true
+                selectedPlugin = previousSelectedPlugin
+                isSuppressingDidSet = false
+                userDefaults.set(previousSavedPlugin, forKey: Keys.selectedPlugin)
+                userDefaults.set(previousSuppressAutoStart, forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch)
+                userDefaults.set(previousStoppedFromLive, forKey: StartupPreferenceKeys.stoppedFromLiveOnPluginSwitch)
+                userDefaults.set(previousSkipDonation, forKey: DonationPromptKeys.skipLaunchCountOnNextLaunch)
+                engineState = .error("Could not relaunch Pluck to switch to \(plugin.displayName).")
+            }
             return
         }
 
-        stopMeterTimer()
-        endActivityAssertion()
-        estimatedRoundTripLatencyMs = nil
-        pluginLatencyMs = nil
-        activeTransportMode = nil
-        activeSampleRate = nil
+        resetLiveTelemetryOnMain()
 
         allowFallbackOnLoadFailure = allowFallback
         selectedPlugin = plugin
@@ -1719,6 +1849,7 @@ public final class AudioEngineManager: ObservableObject {
     public func activate() {
         guard !isActivated else { return }
         isActivated = true
+        didTerminateStop = false
         logger.info("Activating AudioEngineManager...")
         midiManager.activate()
 
@@ -1803,6 +1934,7 @@ public final class AudioEngineManager: ObservableObject {
         if !isAutoReconnect {
             cancelPendingReconnect(restoreState: false)
         }
+        didTerminateStop = false
         activate()
 
         checkAndRequestMicrophoneAccess { [weak self] granted in
@@ -1832,12 +1964,7 @@ public final class AudioEngineManager: ObservableObject {
         latestPublishedVersion += 1
         let version = latestPublishedVersion
 
-        stopMeterTimer()
-        endActivityAssertion()
-        estimatedRoundTripLatencyMs = nil
-        pluginLatencyMs = nil
-        activeTransportMode = nil
-        activeSampleRate = nil
+        resetLiveTelemetryOnMain()
         if let loaded = loadedPlugin, activeUnit != nil {
             engineState = .ready(loaded, stoppedForSwitch: false)
         } else if !engineState.isLoadingPlugin {
@@ -1849,6 +1976,8 @@ public final class AudioEngineManager: ObservableObject {
 
     /// Synchronously stops audio hardware and cleans up private aggregates before app termination.
     public func stopEngineSynchronouslyForTermination() {
+        guard !didTerminateStop else { return }
+        didTerminateStop = true
         pendingReconnectStartWorkItem?.cancel()
         pendingReconnectStartWorkItem = nil
         pendingReconfigWorkItem?.cancel()
@@ -2132,12 +2261,7 @@ public final class AudioEngineManager: ObservableObject {
                 pendingReconfigWorkItem = nil
                 latestPublishedVersion += 1
                 let version = latestPublishedVersion
-                stopMeterTimer()
-                endActivityAssertion()
-                estimatedRoundTripLatencyMs = nil
-                pluginLatencyMs = nil
-                activeTransportMode = nil
-                activeSampleRate = nil
+                resetLiveTelemetryOnMain()
                 engineState = .error("Audio device '\(disconnected)' disconnected. Engine stopped.")
                 worker.stop(version: version)
             } else if wasDesiredRunning && engineStoppedUnexpectedly {
@@ -2220,12 +2344,7 @@ public final class AudioEngineManager: ObservableObject {
                 pendingReconfigWorkItem = nil
                 latestPublishedVersion += 1
                 let version = latestPublishedVersion
-                stopMeterTimer()
-                endActivityAssertion()
-                estimatedRoundTripLatencyMs = nil
-                pluginLatencyMs = nil
-                activeTransportMode = nil
-                activeSampleRate = nil
+                resetLiveTelemetryOnMain()
                 worker.stop(version: version)
             }
             if let waitingLabel {
@@ -2399,13 +2518,21 @@ public final class AudioEngineManager: ObservableObject {
         startEngine()
     }
 
+    private func resetLiveTelemetryOnMain() {
+        stopMeterTimer()
+        endActivityAssertion()
+        estimatedRoundTripLatencyMs = nil
+        pluginLatencyMs = nil
+        activeTransportMode = nil
+        activeSampleRate = nil
+    }
+
     private func currentSnapshot() -> RoutingSnapshot {
         RoutingSnapshot(
             input: selectedInputDevice,
             output: selectedOutputDevice,
             inputChannel: selectedInputChannel,
-            bufferSize: selectedBufferSize,
-            isBypassed: isBypassed
+            bufferSize: selectedBufferSize
         )
     }
 
@@ -2433,18 +2560,13 @@ public final class AudioEngineManager: ObservableObject {
     }
 
     private func beginActivityAssertion() {
-        guard activityToken == nil else { return }
-        activityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiated, .idleSystemSleepDisabled],
-            reason: "Live Audio Hosting"
-        )
+        guard activityAssertion == nil else { return }
+        activityAssertion = ActivityAssertion(reason: "Live Audio Hosting")
     }
 
     private func endActivityAssertion() {
-        if let token = activityToken {
-            ProcessInfo.processInfo.endActivity(token)
-            activityToken = nil
-        }
+        activityAssertion?.end()
+        activityAssertion = nil
     }
 
     private func startMeterTimer() {

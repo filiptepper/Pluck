@@ -731,7 +731,8 @@ private struct MIDIMonitorTab: View {
         }
         if let match = matchedPluckControl {
             if match.binding.evaluate(message) == MIDITriggerIntent.none {
-                return "Triggers \(match.action.displayName) in Toggle mode at value ≥ 64 (e.g. 127)"
+                let modeLabel = match.binding.triggerMode.label(for: match.binding.kind)
+                return "Triggers \(match.action.displayName) in \(modeLabel) mode at value ≥ 64 (e.g. 127)"
             }
             return "Trigger Pluck: \(match.action.displayName)"
         }

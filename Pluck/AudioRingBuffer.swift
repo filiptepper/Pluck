@@ -81,11 +81,6 @@ final class AudioRingBuffer: @unchecked Sendable {
         pluck_atomic_u32_store_relaxed(activeBufferSize, max(32, size))
     }
 
-    /// Returns the current target buffer frame size.
-    func targetBufferSize() -> UInt32 {
-        return pluck_atomic_u32_load_relaxed(activeBufferSize)
-    }
-
     /// Computes the target prefill/latency cushion in frames for a given hardware buffer size.
     static func targetLatencyFrames(for bufferSize: UInt32) -> Int {
         return max(512, Int(bufferSize) * 2)
@@ -94,22 +89,8 @@ final class AudioRingBuffer: @unchecked Sendable {
     /// Records input RMS, post-gain peak, and optional pre-gain raw peak atomically from the real-time thread (zero ARC).
     func recordInputMetrics(rms: Float, peak: Float, rawPeak: Float? = nil) {
         pluck_atomic_u32_store_relaxed(inputRMSBits, rms.bitPattern)
-        let prevPeak = Float(bitPattern: pluck_atomic_u32_load_relaxed(inputPeakBits))
-        if peak > prevPeak {
-            pluck_atomic_u32_store_relaxed(inputPeakBits, peak.bitPattern)
-        }
-        let raw = rawPeak ?? peak
-        let prevRaw = Float(bitPattern: pluck_atomic_u32_load_relaxed(rawInputPeakBits))
-        if raw > prevRaw {
-            pluck_atomic_u32_store_relaxed(rawInputPeakBits, raw.bitPattern)
-        }
-    }
-
-    /// Reads the latest input RMS and atomically resets the held peak for the UI meter timer.
-    func consumeInputMetrics() -> (rms: Float, peak: Float) {
-        let rms = Float(bitPattern: pluck_atomic_u32_load_relaxed(inputRMSBits))
-        let peak = Float(bitPattern: pluck_atomic_u32_exchange_relaxed(inputPeakBits, 0))
-        return (rms, peak)
+        pluck_atomic_u32_max_float_bits(inputPeakBits, peak)
+        pluck_atomic_u32_max_float_bits(rawInputPeakBits, rawPeak ?? peak)
     }
 
     /// Reads the latest input RMS and atomically resets both post-gain and raw pre-gain held peaks.
@@ -123,10 +104,7 @@ final class AudioRingBuffer: @unchecked Sendable {
     /// Records output RMS and peak amplitude atomically from the mixer tap thread.
     func recordOutputMetrics(rms: Float, peak: Float) {
         pluck_atomic_u32_store_relaxed(outputRMSBits, rms.bitPattern)
-        let prevPeak = Float(bitPattern: pluck_atomic_u32_load_relaxed(outputPeakBits))
-        if peak > prevPeak {
-            pluck_atomic_u32_store_relaxed(outputPeakBits, peak.bitPattern)
-        }
+        pluck_atomic_u32_max_float_bits(outputPeakBits, peak)
     }
 
     /// Reads the latest output RMS and atomically resets the held peak for the UI meter timer.

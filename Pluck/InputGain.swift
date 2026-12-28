@@ -3,6 +3,42 @@ import AVFoundation
 import AudioToolbox
 import Accelerate
 
+/// Shared dB classification, formatting, and smoothing helpers reused by Input and Output gain.
+enum GainMath {
+    /// 5 ms exponential smoothing time constant (~15 ms to 95%, ~23 ms to 99%),
+    /// keeping gain drags and mute/unmute toggles zipper- and click-free.
+    static let smoothingTimeConstantSeconds: Double = 0.005
+
+    static func isUnity(_ db: Float) -> Bool {
+        db.isFinite && abs(db) < 0.05
+    }
+
+    static func isBoosted(_ db: Float) -> Bool {
+        db.isFinite && db >= 0.05
+    }
+
+    static func smoothingCoefficient(sampleRate: Double) -> Float {
+        let safeRate = sampleRate > 0 ? sampleRate : 48000.0
+        return Float(1.0 - exp(-1.0 / (smoothingTimeConstantSeconds * safeRate)))
+    }
+
+    static func formattedFiniteDB(_ clampedDB: Float) -> String {
+        if isUnity(clampedDB) { return "0.0 dB" }
+        return clampedDB > 0
+            ? String(format: "+%.1f dB", clampedDB)
+            : String(format: "%.1f dB", clampedDB)
+    }
+
+    static func compactFiniteBadge(_ clampedDB: Float) -> String? {
+        if isUnity(clampedDB) { return nil }
+        let isWhole = abs(clampedDB - clampedDB.rounded()) < 0.05
+        if clampedDB > 0 {
+            return isWhole ? String(format: "+%.0f dB", clampedDB) : String(format: "+%.1f dB", clampedDB)
+        }
+        return isWhole ? String(format: "%.0f dB", clampedDB) : String(format: "%.1f dB", clampedDB)
+    }
+}
+
 /// Pure, zero-latency pre-plugin input gain range, symmetric linear taper, stepping, linear
 /// conversion, persistence, calibration, and formatting helpers.
 /// Range: `-24.0…+24.0 dB` with `0.0 dB` unity centered. Input Mute is independent of gain.
@@ -32,11 +68,11 @@ public enum InputGain: Sendable {
     }
 
     public static func isUnity(_ db: Float) -> Bool {
-        db.isFinite && abs(db) < 0.05
+        GainMath.isUnity(db)
     }
 
     public static func isBoosted(_ db: Float) -> Bool {
-        db.isFinite && db >= 0.05
+        GainMath.isBoosted(db)
     }
 
     public static func clamp(_ db: Float) -> Float {
@@ -112,22 +148,12 @@ public enum InputGain: Sendable {
 
     /// Full readout for popovers, tooltips, and diagnostics (e.g., `"+6.0 dB"`, `"0.0 dB"`, `"-3.5 dB"`).
     public static func formattedDB(_ db: Float) -> String {
-        let clamped = clamp(db)
-        if isUnity(clamped) { return "0.0 dB" }
-        return clamped > 0
-            ? String(format: "+%.1f dB", clamped)
-            : String(format: "%.1f dB", clamped)
+        GainMath.formattedFiniteDB(clamp(db))
     }
 
     /// Compact badge text when gain is non-zero (`nil` at unity).
     public static func compactBadge(_ db: Float) -> String? {
-        let clamped = clamp(db)
-        if isUnity(clamped) { return nil }
-        let isWhole = abs(clamped - clamped.rounded()) < 0.05
-        if clamped > 0 {
-            return isWhole ? String(format: "+%.0f dB", clamped) : String(format: "+%.1f dB", clamped)
-        }
-        return isWhole ? String(format: "%.0f dB", clamped) : String(format: "%.1f dB", clamped)
+        GainMath.compactFiniteBadge(clamp(db))
     }
 }
 
@@ -187,10 +213,6 @@ public final class InputGainModel: ObservableObject {
             self.gainDB = InputGain.unityDB
         }
         self.slots = Self.loadSlots(from: userDefaults)
-    }
-
-    public var effectiveLinearGain: Float {
-        InputGain.linearGain(for: gainDB, isMuted: isMuted)
     }
 
     public var canIncrease: Bool {
@@ -390,10 +412,6 @@ public final class InputGainModel: ObservableObject {
 ///   `InputGainAudioUnit` retains the `AudioRingBuffer` strongly, ensuring zero ARC traffic on
 ///   the real-time render thread.
 private final class InputGainDSPState: @unchecked Sendable {
-    /// 5 ms exponential smoothing time constant, matching `RampedGainAudioUnit` so trim drags
-    /// and mute/unmute toggles stay zipper- and click-free.
-    static let smoothingTimeConstantSeconds: Double = 0.005
-
     private let targetGainBits: UnsafeMutablePointer<PluckAtomicUInt32>
     private var ringBufferRef: Unmanaged<AudioRingBuffer>?
 
@@ -428,8 +446,7 @@ private final class InputGainDSPState: @unchecked Sendable {
 
     func prepareForRender(sampleRate: Double, maxFrames: Int) {
         deallocateScratch()
-        let safeRate = sampleRate > 0 ? sampleRate : 48000.0
-        smoothCoeff = Float(1.0 - exp(-1.0 / (Self.smoothingTimeConstantSeconds * safeRate)))
+        smoothCoeff = GainMath.smoothingCoefficient(sampleRate: sampleRate)
         currentGain = loadTargetGain()
 
         let safeFrames = max(1, maxFrames)

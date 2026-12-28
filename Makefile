@@ -41,13 +41,8 @@ release: generate
 	@echo "Local release build completed: Pluck-Release.zip"
 
 dmg: release
-	rm -rf build/DMG
-	mkdir -p build/DMG
-	cp -R build/Release/Pluck.app build/DMG/
-	ln -s /Applications build/DMG/Applications
-	hdiutil create -volname "Pluck" -srcfolder build/DMG -ov -format UDZO Pluck-$(VERSION).dmg
-	rm -rf build/DMG
+	./scripts/package_dmg.sh build/Release/Pluck.app Pluck-$(VERSION).dmg
 	@echo "Local DMG build completed: Pluck-$(VERSION).dmg"
 
 clean:
-	rm -rf build Pluck.xcodeproj HelixPlayer.xcodeproj Pluck-Release.zip HelixPlayer-Release.zip Pluck-*.dmg HelixPlayer-*.dmg Pluck/Assets.xcassets
+	rm -rf build Pluck.xcodeproj Pluck-Release.zip Pluck-*.dmg Pluck/Assets.xcassets

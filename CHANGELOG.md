@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `Help → Copy Audio Diagnostics` to include mapped **MIDI Pluck Control** bindings and `pluckActions` count.
 
 ### Fixed
+- Guarded Sparkle `appcast.xml` publishing in `.github/workflows/release.yml` so ad-hoc/unsigned `workflow_dispatch` builds can never be pushed as production updates.
+- Fixed MIDI Learn race conditions with `cancelLearn()` / re-arming and ring-buffer overflow wedges via a dedicated generation-tagged capture slot on `MIDISink`.
+- Replaced `AVAudioConverter` closure bridging in `AudioInputCapturer` with a zero-allocation, ARC-free C `AudioConverterFillComplexBuffer` resampler.
+- Replaced blocking `Thread.sleep` sample-rate polling on `audioQueue` with non-blocking `asyncAfter` retries, added `LiveAudioBackend.deinit` and RAII `ProcessInfo` activity assertions, clamped corrupt `pluck.selectedBufferSize` defaults safely, and switched peak-hold updates in `AudioRingBuffer` and `DSPLoadMetrics` to a lock-free C11 CAS float-max helper.
+- Fixed `LaunchFullScreenController` mid-transition toggle handling and pre-existing full-screen preservation, `AUViewRepresentable` dynamic sizing and deferred window auto-fit, `ResettableGainSlider` keyboard/VoiceOver persistence, `MIDIPanelController` macOS 12/13+ top-edge resizing, `MIDIControlBinding` `Codable` clamping/deduplication, failed plugin-switch relaunch rollback, and `TooltipPresenter` panel cleanup.
+- Clarified Panic menu/tooltip wording (`Stop Engine` / `Silence Audio`), stopped-switch resume messaging, `MIDIMonitorEntry` ignored-event badge reasons, `Test MIDI` tooltip mode label, and made the Output clipping banner click-to-dismiss.
 - Changing buffer size while running now reconfigures cleanly and updates the estimated round-trip latency readout.
 - Recovers automatically when `AVAudioEngineConfigurationChange` stops the audio engine while selected devices remain connected, while preserving disconnect safety stops.
 

@@ -1,6 +1,6 @@
 # MIDI support
 
-**Status:** Approved design, ready for implementation.
+**Status:** Shipped (v1 below is historical; see the **v2 Redesign** section at the bottom for the current floating MIDI panel and Pluck Control design).
 
 ## Context
 
@@ -56,7 +56,7 @@ MIDI              ●  Ch 1 · CC 69 = 2  ↗   ← row 1: header + state LED + 
 - Compact pill examples:
   - `Ch 1 · CC 69 = 2` (tooltip: *Control Change #69, value 2 — Helix Snapshot 3*)
   - `Ch 1 · PC 4` (tooltip: *Program Change #4 — switches Helix preset*)
-  - `Ch 1 · Note C3 (60)` (tooltip: *Note On C3 (60), velocity 100*)
+  - `Ch 1 · Note C4 (60)` (tooltip: *Note On C4 (60), velocity 100*)
   - `Ch 1 · Bend 8192`
 - Hover tooltips and MIDI Monitor detail translate Helix messages Native acts on directly (`PC` presets, `CC 32` Setlist paired with `PC`, `CC 69` Snapshots 1–8 / Next / Prev). Helix hardware defaults (`CC 1–3` EXP, `CC 49–58` Footswitches, `CC 64` Tap Tempo, `CC 68` Tuner) are labelled *"(hardware only — use Learn)"* so a green `Forwarded` badge never implies Native will react.
 

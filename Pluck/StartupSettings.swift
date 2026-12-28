@@ -7,6 +7,7 @@ public enum StartupPreferenceKeys {
     public static let autoStartEngine = "pluck.autoStartEngine"
     public static let autoReconnectAudio = "pluck.autoReconnectAudio"
     public static let suppressAutoStartOnNextLaunch = "pluck.suppressAutoStartOnNextLaunch"
+    public static let stoppedFromLiveOnPluginSwitch = "pluck.stoppedFromLiveOnPluginSwitch"
 
     public static func isAutoReconnectEnabled(in defaults: UserDefaults) -> Bool {
         guard let stored = defaults.object(forKey: autoReconnectAudio) as? Bool else {
@@ -24,6 +25,8 @@ public final class LaunchFullScreenController: ObservableObject {
 
     /// Called after native macOS full screen exits so `ContentView` can restore the sidebar state.
     public var onFullScreenExited: (@MainActor () -> Void)? = nil
+    /// Handler used to restore or update sidebar collapse state when reconciling a deferred transition.
+    public var setSidebarCollapsedHandler: (@MainActor (Bool) -> Void)? = nil
 
     private let userDefaults: UserDefaults
     private var didAttempt = false
@@ -31,6 +34,8 @@ public final class LaunchFullScreenController: ObservableObject {
     private var isPendingToggle = false
     private var transitionGeneration = 0
     private var savedSidebarCollapsedBeforeFullScreenHelix: Bool? = nil
+    private var savedWasFullScreenBeforeFullScreenHelix: Bool? = nil
+    private var pendingFullScreenHelixTarget: Bool? = nil
     private weak var observedWindow: NSWindow?
     private var observers: [NotificationObserverToken] = []
 
@@ -75,6 +80,15 @@ public final class LaunchFullScreenController: ObservableObject {
         setSidebarCollapsed: (Bool) -> Void,
         triggerNativeFullScreenToggle: (() -> Void)? = nil
     ) {
+        if isTransitioning {
+            pendingFullScreenHelixTarget = enabled
+            if enabled && savedSidebarCollapsedBeforeFullScreenHelix == nil {
+                savedSidebarCollapsedBeforeFullScreenHelix = isSidebarCollapsed
+                savedWasFullScreenBeforeFullScreenHelix = isWindowFullScreen
+            }
+            return
+        }
+
         let toggleFullScreen = triggerNativeFullScreenToggle ?? { [weak self] in
             self?.toggleObservedWindowFullScreen()
         }
@@ -85,6 +99,7 @@ public final class LaunchFullScreenController: ObservableObject {
             }
             if savedSidebarCollapsedBeforeFullScreenHelix == nil {
                 savedSidebarCollapsedBeforeFullScreenHelix = isSidebarCollapsed
+                savedWasFullScreenBeforeFullScreenHelix = isWindowFullScreen
             }
             if !isSidebarCollapsed {
                 setSidebarCollapsed(true)
@@ -96,8 +111,10 @@ public final class LaunchFullScreenController: ObservableObject {
             let hadSaved = savedSidebarCollapsedBeforeFullScreenHelix != nil
             guard isWindowFullScreen || hadSaved else { return }
             let restoreCollapsed = savedSidebarCollapsedBeforeFullScreenHelix ?? false
+            let restoreFullScreen = savedWasFullScreenBeforeFullScreenHelix ?? false
             savedSidebarCollapsedBeforeFullScreenHelix = nil
-            if isWindowFullScreen {
+            savedWasFullScreenBeforeFullScreenHelix = nil
+            if isWindowFullScreen && !restoreFullScreen {
                 toggleFullScreen()
             }
             setSidebarCollapsed(restoreCollapsed)
@@ -108,12 +125,42 @@ public final class LaunchFullScreenController: ObservableObject {
     public func handleManualFullScreenExit(setSidebarCollapsed: (Bool) -> Void) {
         guard let saved = savedSidebarCollapsedBeforeFullScreenHelix else { return }
         savedSidebarCollapsedBeforeFullScreenHelix = nil
+        savedWasFullScreenBeforeFullScreenHelix = nil
+        pendingFullScreenHelixTarget = nil
         setSidebarCollapsed(saved)
     }
 
     /// Updates tracked full-screen state (used by window notifications and unit tests).
     func setWindowFullScreenStateForTesting(_ fullScreen: Bool) {
         isWindowFullScreen = fullScreen
+    }
+
+    func beginTransitionForTesting() {
+        beginTransition()
+    }
+
+    func endTransitionForTesting(
+        isFullScreen: Bool,
+        isSidebarCollapsed: Bool,
+        setSidebarCollapsed: (Bool) -> Void,
+        triggerNativeFullScreenToggle: (() -> Void)? = nil
+    ) {
+        transitionGeneration += 1
+        isTransitioning = false
+        isWindowFullScreen = isFullScreen
+        if let pending = pendingFullScreenHelixTarget {
+            pendingFullScreenHelixTarget = nil
+            setFullScreenHelix(
+                pending,
+                isSidebarCollapsed: isSidebarCollapsed,
+                setSidebarCollapsed: setSidebarCollapsed,
+                triggerNativeFullScreenToggle: triggerNativeFullScreenToggle
+            )
+            return
+        }
+        if !isFullScreen {
+            onFullScreenExited?()
+        }
     }
 
     public func attachIfNeeded(to window: NSWindow) {
@@ -238,37 +285,44 @@ public final class LaunchFullScreenController: ObservableObject {
         transitionGeneration += 1
         isTransitioning = false
         isWindowFullScreen = isFullScreen
+        if let pending = pendingFullScreenHelixTarget {
+            pendingFullScreenHelixTarget = nil
+            let setCollapsed = setSidebarCollapsedHandler ?? { _ in }
+            let currentCollapsed = userDefaults.bool(forKey: ContentView.sidebarCollapsedKey)
+            setFullScreenHelix(
+                pending,
+                isSidebarCollapsed: currentCollapsed,
+                setSidebarCollapsed: setCollapsed
+            )
+            return
+        }
         if !isFullScreen {
             onFullScreenExited?()
         }
     }
 }
 
-/// Zero-size bridge attached to the main window so `LaunchFullScreenController` can enter full screen on launch.
-struct LaunchFullScreenAccessor: NSViewRepresentable {
-    let controller: LaunchFullScreenController
+/// Shared zero-size bridge notifying callers when the hosting SwiftUI view attaches to an `NSWindow`.
+struct WindowObserverAccessor: NSViewRepresentable {
+    let onWindowAttached: @MainActor (NSWindow) -> Void
 
     func makeNSView(context: Context) -> WindowObserverView {
         let view = WindowObserverView(frame: .zero)
         view.isHidden = true
-        view.onWindowAttached = { [controller] window in
-            controller.attachIfNeeded(to: window)
-        }
+        view.onWindowAttached = onWindowAttached
         return view
     }
 
     func updateNSView(_ nsView: WindowObserverView, context: Context) {
-        nsView.onWindowAttached = { [controller] window in
-            controller.attachIfNeeded(to: window)
-        }
+        nsView.onWindowAttached = onWindowAttached
         if let window = nsView.window {
-            controller.attachIfNeeded(to: window)
+            onWindowAttached(window)
         }
     }
 
     @MainActor
     final class WindowObserverView: NSView {
-        var onWindowAttached: ((NSWindow) -> Void)?
+        var onWindowAttached: (@MainActor (NSWindow) -> Void)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

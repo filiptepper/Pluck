@@ -33,7 +33,7 @@ Editor area only, in points. Logic's header (102 pt) and footer (40 pt) are excl
    - Helix Native: **954 × 425**, matching Logic, so all of its header buttons stay visible.
    - Helix Stadium Native: **853 × 600**. This is Stadium's own layout breakpoint, narrower than Logic's 990 pt but still a complete layout. When Stadium opens at 852 pt or narrower, it hides its block browser. During a live resize it keeps the browser down to about 842 pt, so the minimum uses the stricter value: the layout is the same however the window reached its size.
 2. **Pluck's sidebar adds to the window's minimum width and never takes room from the editor.**
-   - Sidebar shown: window minimum width = editor minimum + 291 pt (290 pt sidebar plus a 1 pt divider).
+   - Sidebar shown: window minimum width = editor minimum + 257 pt (256 pt sidebar plus a 1 pt divider).
    - Sidebar hidden: window minimum width = editor minimum.
    - Minimum height is the editor's minimum either way. The sidebar scrolls when it doesn't fit, and PANIC stays pinned below it.
 3. **Stadium's built-in sidebar doesn't change any of this.** When Stadium opens its sidebar, Logic widens the plugin window to about 1278 pt. Pluck shouldn't: together with Pluck's own sidebar the window would be over 1560 pt wide and could run off a laptop screen, hiding Stadium's resize corner. Stadium squeezes its layout to fit instead, which is a better outcome than an unreachable resize corner.

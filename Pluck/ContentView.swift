@@ -63,6 +63,7 @@ struct ContentView: View {
     }
 
     private func wirePluckMIDIActions() {
+        fullScreenController?.setSidebarCollapsedHandler = setSidebarCollapsedWithoutAnimation
         fullScreenController?.onFullScreenExited = {
             fullScreenController?.handleManualFullScreenExit(setSidebarCollapsed: setSidebarCollapsedWithoutAnimation)
         }
@@ -134,7 +135,7 @@ struct ContentView: View {
             case .bypassPlugin:
                 switch intent {
                 case .toggle:
-                    manager.isBypassed.toggle()
+                    manager.toggleBypass()
                 case .setOn:
                     manager.isBypassed = true
                 case .setOff:
@@ -149,16 +150,20 @@ struct ContentView: View {
     @ViewBuilder
     private var fullScreenAccessor: some View {
         if let fullScreenController {
-            LaunchFullScreenAccessor(controller: fullScreenController)
-                .frame(width: 0, height: 0)
+            WindowObserverAccessor(onWindowAttached: { window in
+                fullScreenController.attachIfNeeded(to: window)
+            })
+            .frame(width: 0, height: 0)
         }
     }
 
     @ViewBuilder
     private var donationPromptAccessor: some View {
         if let donationPromptController {
-            DonationPromptAccessor(controller: donationPromptController)
-                .frame(width: 0, height: 0)
+            WindowObserverAccessor(onWindowAttached: { window in
+                donationPromptController.attachIfNeeded(to: window)
+            })
+            .frame(width: 0, height: 0)
         }
     }
 
@@ -212,7 +217,7 @@ struct ContentView: View {
                     .accessibilityHint("Press Ctrl+Space to toggle audio engine")
 
                     Button(action: {
-                        manager.isBypassed.toggle()
+                        manager.toggleBypass()
                     }) {
                         Text("Bypass")
                             .font(.system(size: 11, weight: .medium))
@@ -248,8 +253,8 @@ struct ContentView: View {
                     }
                     .buttonStyle(PlainButtonStyle())
                     // ⌘. lives in the Engine menu so it still works while the sidebar is collapsed.
-                    .help("Panic: stop the engine and mute all audio (⌘.)")
-                    .accessibilityLabel("Panic: Immediately Stop Engine and Mute All Audio")
+                    .help("Panic: immediately stop the engine and silence all audio (⌘.)")
+                    .accessibilityLabel("Panic: Immediately Stop Engine and Silence Audio")
                 }
 
                 // Conditional Banners & Status (hidden when running cleanly)
@@ -422,7 +427,7 @@ struct ContentView: View {
 
                         if let latencyMs = manager.estimatedRoundTripLatencyMs {
                             let sampleRate = manager.activeSampleRate ?? manager.selectedOutputDevice?.sampleRate ?? 48000
-                            let sampleRateText = Self.formatSampleRateKHz(sampleRate)
+                            let sampleRateText = CPUMeter.formatSampleRateKHz(sampleRate)
                             let pluginMs = manager.pluginLatencyMs ?? 0.0
                             Text(String(format: "%.1f ms · %@ kHz", latencyMs, sampleRateText))
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -475,14 +480,6 @@ struct ContentView: View {
         .fixedSize(horizontal: true, vertical: false)
         .background(Color(NSColor.windowBackgroundColor))
         .layoutPriority(1)
-    }
-
-    private static func formatSampleRateKHz(_ sampleRateHz: Double) -> String {
-        let khz = sampleRateHz / 1000.0
-        if abs(khz.rounded() - khz) < 0.05 {
-            return String(format: "%.0f", khz.rounded())
-        }
-        return String(format: "%.1f", khz)
     }
 
     private var engineButtonBackground: Color {

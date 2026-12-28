@@ -144,18 +144,23 @@ public struct MIDIMessage: Equatable, Sendable {
         }
     }
 
-    /// Decodes all MIDI 1.0 Channel Voice messages in an array of UMP 32-bit words,
-    /// properly skipping multi-word UMP packets (such as SysEx7/SysEx8/MIDI 2.0).
-    public static func decodeUMPWords(_ words: [UInt32], handler: (MIDIMessage) -> Void) {
+    /// Shared multi-word UMP stepping loop used by both array and `MIDIEventList` decoders.
+    private static func decodeUMPWords(count: Int, wordAt: (Int) -> UInt32, handler: (MIDIMessage) -> Void) {
         var index = 0
-        while index < words.count {
-            let word = words[index]
+        while index < count {
+            let word = wordAt(index)
             let step = umpWordCount(forFirstWord: word)
             if step == 1, let msg = parse(umpWord: word) {
                 handler(msg)
             }
             index += max(1, step)
         }
+    }
+
+    /// Decodes all MIDI 1.0 Channel Voice messages in an array of UMP 32-bit words,
+    /// properly skipping multi-word UMP packets (such as SysEx7/SysEx8/MIDI 2.0).
+    public static func decodeUMPWords(_ words: [UInt32], handler: (MIDIMessage) -> Void) {
+        decodeUMPWords(count: words.count, wordAt: { words[$0] }, handler: handler)
     }
 
     /// Decodes all MIDI 1.0 Channel Voice messages in a CoreMIDI `MIDIEventList` (macOS 11+ safe).
@@ -174,18 +179,13 @@ public struct MIDIMessage: Equatable, Sendable {
         for _ in 0..<packetCount {
             let wordCount = min(Int(packetPtr.pointee.wordCount), 64)
             let wordsBase = UnsafeRawPointer(packetPtr).advanced(by: wordsOffset)
-            var index = 0
-            while index < wordCount {
+            decodeUMPWords(count: wordCount, wordAt: { index in
                 var word: UInt32 = 0
                 withUnsafeMutableBytes(of: &word) { dst in
                     dst.copyMemory(from: UnsafeRawBufferPointer(start: wordsBase.advanced(by: index * 4), count: 4))
                 }
-                let step = umpWordCount(forFirstWord: word)
-                if step == 1, let msg = parse(umpWord: word) {
-                    handler(msg)
-                }
-                index += max(1, step)
-            }
+                return word
+            }, handler: handler)
             packetPtr = UnsafePointer(MIDIEventPacketNext(packetPtr))
         }
     }

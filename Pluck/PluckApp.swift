@@ -1,8 +1,10 @@
 import SwiftUI
 import AppKit
+import os
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let logger = Logger(subsystem: "pl.tepper.Pluck", category: "App")
     let manager: AudioEngineManager?
     let updateController: UpdateController?
     let fullScreenController: LaunchFullScreenController?
@@ -31,13 +33,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let manager {
             midiPanelController?.configure(manager: manager, fullScreenController: fullScreenController)
         }
-        manager?.relaunchHandler = { [weak self] in self?.relaunch() }
+        manager?.relaunchHandler = { [weak self] in self?.relaunch() ?? false }
     }
 
     /// Quits and reopens Pluck, so the newly selected plugin loads into a fresh process.
     /// A detached shell waits for this process to exit before reopening the app, so the
     /// two never run at once (and never compete for the audio devices).
-    private func relaunch() {
+    private func relaunch() -> Bool {
         let pid = ProcessInfo.processInfo.processIdentifier
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -49,10 +51,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             try task.run()
         } catch {
-            NSLog("Pluck: could not schedule relaunch: \(error)")
-            return
+            logger.error("Could not schedule relaunch: \(error.localizedDescription, privacy: .public)")
+            return false
         }
         NSApp.terminate(nil)
+        return true
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -65,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        donationPromptController?.cancelPendingPresentation()
         midiPanelController?.close()
         manager?.stopEngineSynchronouslyForTermination()
     }
@@ -230,10 +234,40 @@ struct EngineMenuItems: View {
 
         Divider()
 
-        Button("Panic (Stop & Mute All)") {
+        Button("Panic (Stop Engine)") {
             manager.stopEngine()
         }
         .keyboardShortcut(".", modifiers: [.command])
+    }
+}
+
+/// Shared menu items group for Input and Output gain controls.
+private struct GainMenuItemsGroup: View {
+    let channelName: String
+    let isMuted: Bool
+    let canIncrease: Bool
+    let canDecrease: Bool
+    let isUnity: Bool
+    let increaseShortcutModifiers: EventModifiers
+    let onToggleMute: () -> Void
+    let onIncrease: () -> Void
+    let onDecrease: () -> Void
+    let onReset: () -> Void
+
+    var body: some View {
+        Button(isMuted ? "Unmute \(channelName)" : "Mute \(channelName)", action: onToggleMute)
+
+        Button("Increase \(channelName) Gain", action: onIncrease)
+            .keyboardShortcut(.upArrow, modifiers: increaseShortcutModifiers)
+            .disabled(!canIncrease)
+
+        Button("Decrease \(channelName) Gain", action: onDecrease)
+            .keyboardShortcut(.downArrow, modifiers: increaseShortcutModifiers)
+            .disabled(!canDecrease)
+
+        Button("Reset \(channelName) Gain (0 dB)", action: onReset)
+            .keyboardShortcut("0", modifiers: increaseShortcutModifiers)
+            .disabled(isUnity)
     }
 }
 
@@ -242,27 +276,18 @@ private struct InputGainMenuItems: View {
     @ObservedObject var gainModel: InputGainModel
 
     var body: some View {
-        Button(gainModel.isMuted ? "Unmute Input" : "Mute Input") {
-            gainModel.toggleMute()
-        }
-
-        Button("Increase Input Gain") {
-            gainModel.increase()
-        }
-        .keyboardShortcut(.upArrow, modifiers: [.shift, .option, .command])
-        .disabled(!gainModel.canIncrease)
-
-        Button("Decrease Input Gain") {
-            gainModel.decrease()
-        }
-        .keyboardShortcut(.downArrow, modifiers: [.shift, .option, .command])
-        .disabled(!gainModel.canDecrease)
-
-        Button("Reset Input Gain (0 dB)") {
-            gainModel.reset()
-        }
-        .keyboardShortcut("0", modifiers: [.shift, .option, .command])
-        .disabled(InputGain.isUnity(gainModel.gainDB))
+        GainMenuItemsGroup(
+            channelName: "Input",
+            isMuted: gainModel.isMuted,
+            canIncrease: gainModel.canIncrease,
+            canDecrease: gainModel.canDecrease,
+            isUnity: InputGain.isUnity(gainModel.gainDB),
+            increaseShortcutModifiers: [.shift, .option, .command],
+            onToggleMute: { gainModel.toggleMute() },
+            onIncrease: { gainModel.increase() },
+            onDecrease: { gainModel.decrease() },
+            onReset: { gainModel.reset() }
+        )
     }
 }
 
@@ -271,26 +296,17 @@ private struct OutputGainMenuItems: View {
     @ObservedObject var gainModel: OutputGainModel
 
     var body: some View {
-        Button(gainModel.isMuted ? "Unmute Output" : "Mute Output") {
-            gainModel.toggleMute()
-        }
-
-        Button("Increase Output Gain") {
-            gainModel.increase()
-        }
-        .keyboardShortcut(.upArrow, modifiers: [.option, .command])
-        .disabled(!gainModel.canIncrease)
-
-        Button("Decrease Output Gain") {
-            gainModel.decrease()
-        }
-        .keyboardShortcut(.downArrow, modifiers: [.option, .command])
-        .disabled(!gainModel.canDecrease)
-
-        Button("Reset Output Gain (0 dB)") {
-            gainModel.reset()
-        }
-        .keyboardShortcut("0", modifiers: [.option, .command])
-        .disabled(OutputGain.isUnity(gainModel.gainDB))
+        GainMenuItemsGroup(
+            channelName: "Output",
+            isMuted: gainModel.isMuted,
+            canIncrease: gainModel.canIncrease,
+            canDecrease: gainModel.canDecrease,
+            isUnity: OutputGain.isUnity(gainModel.gainDB),
+            increaseShortcutModifiers: [.option, .command],
+            onToggleMute: { gainModel.toggleMute() },
+            onIncrease: { gainModel.increase() },
+            onDecrease: { gainModel.decrease() },
+            onReset: { gainModel.reset() }
+        )
     }
 }

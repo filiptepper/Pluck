@@ -139,6 +139,22 @@ public struct MIDIControlBinding: Equatable, Hashable, Codable, Sendable {
         self.passThroughToHelix = passThroughToHelix
     }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let channel = try container.decode(Int.self, forKey: .channel)
+        let kind = try container.decode(MIDIMappingKind.self, forKey: .kind)
+        let number = try container.decode(UInt8.self, forKey: .number)
+        let triggerMode = try container.decode(MIDITriggerMode.self, forKey: .triggerMode)
+        let passThroughToHelix = try container.decode(Bool.self, forKey: .passThroughToHelix)
+        self.init(
+            channel: channel,
+            kind: kind,
+            number: number,
+            triggerMode: triggerMode,
+            passThroughToHelix: passThroughToHelix
+        )
+    }
+
     /// Returns `true` when both bindings respond to the exact same channel, kind, and number.
     public func sameMessageSource(as other: MIDIControlBinding) -> Bool {
         channel == other.channel && kind == other.kind && number == other.number

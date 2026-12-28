@@ -138,6 +138,9 @@ When input and output share the same non-multi-output device and sample rate, Pl
 [ Line 6 Helix Native / Helix Stadium Native AU ] (Stereo Processing)
            │
            ▼
+[ RampedGainAudioUnit ] (Zero-Latency Post-Plugin Gain)
+           │
+           ▼
 [ AVAudioEngine OutputNode ] (Multi-Channel Mirroring)
            │
            ▼
@@ -153,7 +156,7 @@ When input and output share the same non-multi-output device and sample rate, Pl
 ## Keyboard Shortcuts
 
 - **Ctrl + Space**: Toggle Audio Engine (Start / Stop).
-- **Cmd + .**: Panic (Stop engine and mute all audio immediately).
+- **Cmd + .**: Panic (Stop engine and silence all audio immediately).
 - **Cmd + 1**: Switch to Helix Native (when installed).
 - **Cmd + 2**: Switch to Helix Stadium Native (when installed).
 - **Cmd + B**: Show / Hide Sidebar.

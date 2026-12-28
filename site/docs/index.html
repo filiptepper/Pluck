@@ -154,7 +154,7 @@
             <li><strong>CPU / Audio DSP Load Meter</strong>: compact meter on the right side of the title bar (always visible when the sidebar is collapsed) showing real-time render load as a percentage of your buffer budget. Shifts from green (&lt;70%) to orange (70–89%) to red (≥90% or after an overload), and dims to <code>—</code> when stopped so the layout stays fixed. Hover for average, peak, buffer budget (ms), and overload count; click while running to reset the latched peak and overload counter.</li>
             <li><strong>Bypass</strong>: bypasses plugin DSP processing so your dry signal passes through. MIDI forwarding stays active while bypassed so you can queue preset or snapshot changes silently.</li>
             <li><strong>Output Mute</strong>: click-free post-Helix digital mute in the Output Gain popover, <strong>Engine</strong> menu, and MIDI Learn. Keeps the audio engine and Helix MIDI active, and restores your previous dB level on unmute (never persisted muted across relaunches).</li>
-            <li><strong>Panic</strong> (<kbd>⌘</kbd> <kbd>.</kbd>): immediately stops the audio engine and mutes all output.</li>
+            <li><strong>Panic</strong> (<kbd>⌘</kbd> <kbd>.</kbd>): immediately stops the audio engine and silences all audio.</li>
           </ul>
         </section>
 
@@ -189,7 +189,7 @@
           <p>The title-bar MIDI pill keeps a steady <code>MIDI</code> label during playing (showing persistent text only for <code>Off</code>, <code>Disconnected</code>, or <code>Learning…</code>) and blinks its LED:</p>
           <ul>
             <li><span class="docs-badge docs-badge-green">Green</span> blinks when a message is forwarded to the running audio engine.</li>
-            <li><span class="docs-badge">Blue</span> blinks when a message triggers a mapped Pluck action or completes MIDI Learn.</li>
+            <li><span class="docs-badge docs-badge-blue">Blue</span> blinks when a message triggers a mapped Pluck action or completes MIDI Learn.</li>
             <li><span class="docs-badge docs-badge-amber">Amber</span> blinks when a message arrives while the engine is stopped. Start the engine so Helix accepts MIDI.</li>
             <li><strong>Rolling log, Export &amp; Test MIDI</strong>: the <strong>Monitor</strong> tab shows the last 50 decoded events with Helix hints and delivery badges (<code>Forwarded</code>, <code>Pluck: Out Mute</code>, <code>Pluck: In Mute</code>, <code>Pluck + Helix</code>, etc.), <strong>Clear</strong> / <strong>Copy</strong> / <strong>Export .txt…</strong> buttons, and a single-row <strong>Test MIDI</strong> bar (<code>◀ Snap</code>, <code>▶ Snap</code>, and custom Channel / CC / PC sender). Custom <strong>Send</strong> also triggers mapped Pluck Control bindings, including while the engine is stopped (defaults to <code>CC 102 = 127</code>; Toggle bindings trigger on any value <code>0–127</code>, while <strong>Press ≥ 64</strong> requires <code>≥ 64</code>).</li>
           </ul>
@@ -279,7 +279,7 @@
                 </tr>
                 <tr>
                   <td><kbd>⌘</kbd> <kbd>.</kbd></td>
-                  <td>Panic Mute — stop engine and silence all audio immediately.</td>
+                  <td>Panic — stop engine and silence all audio immediately.</td>
                 </tr>
                 <tr>
                   <td><kbd>⌘</kbd> <kbd>1</kbd></td>

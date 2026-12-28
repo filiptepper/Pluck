@@ -12,7 +12,6 @@ pbxproj_content = """// !$*UTF8*$!
 	objects = {
 
 /* Begin PBXBuildFile section */
-		00000001 /* Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 00000005 /* Info.plist */; };
 		00000002 /* PluckApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000006 /* PluckApp.swift */; };
 		00000003 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000007 /* ContentView.swift */; };
 		00000004 /* PluckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000008 /* PluckTests.swift */; };

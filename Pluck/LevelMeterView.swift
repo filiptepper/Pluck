@@ -405,15 +405,19 @@ struct OutputLevelMeterRow: View {
             .opacity(isEngineRunning ? 1.0 : 0.6)
 
             if isBoosted && model.outputClipped {
-                Label("Output clipping — lower gain", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.orange)
+                Button(action: { model.clearOutputClip() }) {
+                    Label("Output clipping — lower gain", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.orange)
+                }
+                .buttonStyle(.plain)
+                .help("Post-gain output reached 0 dBFS. Click to dismiss.")
             }
         }
     }
 }
 
-/// Shared dBFS bar + click-to-clear CLIP badge used in both the sidebar and output popover.
+/// dBFS bar + click-to-clear CLIP badge used in the output gain popover.
 struct LevelMeterRow: View {
     let label: String
     let db: Float

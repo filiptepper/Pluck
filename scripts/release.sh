@@ -27,6 +27,18 @@ if [ -z "$NEW_VERSION" ]; then
     exit 1
 fi
 
+if ! grep -q "^## \[$NEW_VERSION\]" CHANGELOG.md; then
+    echo "❌ Error: CHANGELOG.md is missing a '## [$NEW_VERSION]' section."
+    echo "Promote '## [Unreleased]' in CHANGELOG.md before running release.sh (see AGENTS.md)."
+    exit 1
+fi
+
+if ! grep -q "<h3>$NEW_VERSION</h3>" site/docs/index.html; then
+    echo "❌ Error: site/docs/index.html#changelog is missing an '<h3>$NEW_VERSION</h3>' entry."
+    echo "Add the released version to #changelog in site/docs/index.html before running release.sh (see AGENTS.md)."
+    exit 1
+fi
+
 # Increment build number
 NEW_BUILD=$((CURRENT_BUILD + 1))
 

@@ -4,6 +4,126 @@ import CoreAudio
 import AudioToolbox
 import Accelerate
 
+/// Real-time-safe mono Float32 resampler backed by CoreAudio's C `AudioConverter` API.
+/// Performs zero heap allocations, zero Objective-C messaging, and zero ARC traffic per slice.
+final class RealTimeMonoResampler {
+    private static let noMoreInputDataStatus: OSStatus = 1
+
+    private struct InputState {
+        var data: UnsafePointer<Float>
+        var remainingFrames: UInt32
+    }
+
+    private static let inputDataProc: AudioConverterComplexInputDataProc = { _, ioNumberDataPackets, ioData, _, inUserData in
+        guard let userData = inUserData else {
+            ioNumberDataPackets.pointee = 0
+            return noMoreInputDataStatus
+        }
+        let statePtr = userData.assumingMemoryBound(to: InputState.self)
+        let available = statePtr.pointee.remainingFrames
+        guard available > 0 else {
+            ioNumberDataPackets.pointee = 0
+            return noMoreInputDataStatus
+        }
+
+        let framesToProvide = min(available, ioNumberDataPackets.pointee)
+        let bytesToProvide = framesToProvide * UInt32(MemoryLayout<Float>.size)
+
+        ioData.pointee.mNumberBuffers = 1
+        ioData.pointee.mBuffers.mNumberChannels = 1
+        ioData.pointee.mBuffers.mDataByteSize = bytesToProvide
+        ioData.pointee.mBuffers.mData = UnsafeMutableRawPointer(mutating: statePtr.pointee.data)
+
+        statePtr.pointee.data = statePtr.pointee.data.advanced(by: Int(framesToProvide))
+        statePtr.pointee.remainingFrames -= framesToProvide
+        ioNumberDataPackets.pointee = framesToProvide
+        return noErr
+    }
+
+    private let converter: AudioConverterRef
+    private let outputBuffer: UnsafeMutablePointer<Float>
+    private let outputCapacityFrames: UInt32
+
+    init(sourceSampleRate: Float64, targetSampleRate: Float64, maxInputFrames: UInt32 = 4096) throws {
+        guard sourceSampleRate > 0, targetSampleRate > 0 else {
+            throw NSError(
+                domain: "RealTimeMonoResampler",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid sample rates (\(sourceSampleRate) Hz -> \(targetSampleRate) Hz)."]
+            )
+        }
+
+        var inDesc = AudioStreamBasicDescription(
+            mSampleRate: sourceSampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 1,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var outDesc = inDesc
+        outDesc.mSampleRate = targetSampleRate
+
+        var createdConverter: AudioConverterRef?
+        let status = AudioConverterNew(&inDesc, &outDesc, &createdConverter)
+        guard status == noErr, let converter = createdConverter else {
+            throw NSError(
+                domain: "RealTimeMonoResampler",
+                code: Int(status),
+                userInfo: [NSLocalizedDescriptionKey: "Sample rate mismatch: Input locked at \(Int(sourceSampleRate)) Hz vs Output \(Int(targetSampleRate)) Hz (\(status))."]
+            )
+        }
+
+        let ratio = targetSampleRate / sourceSampleRate
+        let dstCapacity = max(64, UInt32(ceil(Double(maxInputFrames) * ratio)) + 64)
+        let buffer = UnsafeMutablePointer<Float>.allocate(capacity: Int(dstCapacity))
+        buffer.initialize(repeating: 0.0, count: Int(dstCapacity))
+
+        self.converter = converter
+        self.outputBuffer = buffer
+        self.outputCapacityFrames = dstCapacity
+    }
+
+    deinit {
+        AudioConverterDispose(converter)
+        outputBuffer.deallocate()
+    }
+
+    /// Converts `frameCount` input frames into `outputBuffer` and passes the converted slice to `consumer`.
+    func process(input: UnsafePointer<Float>, frameCount: UInt32, consumer: (UnsafePointer<Float>, Int) -> Void) {
+        guard frameCount > 0 else { return }
+
+        var inputState = InputState(data: input, remainingFrames: frameCount)
+        var outFrames = outputCapacityFrames
+        var outBufferList = AudioBufferList(
+            mNumberBuffers: 1,
+            mBuffers: AudioBuffer(
+                mNumberChannels: 1,
+                mDataByteSize: outFrames * UInt32(MemoryLayout<Float>.size),
+                mData: outputBuffer
+            )
+        )
+
+        let status = withUnsafeMutablePointer(to: &inputState) { statePtr in
+            AudioConverterFillComplexBuffer(
+                converter,
+                Self.inputDataProc,
+                statePtr,
+                &outFrames,
+                &outBufferList,
+                nil
+            )
+        }
+
+        if (status == noErr || status == Self.noMoreInputDataStatus), outFrames > 0 {
+            consumer(outputBuffer, Int(outFrames))
+        }
+    }
+}
+
 /// Dedicated CoreAudio HAL input capturer running on its own independent AUHAL stream.
 ///
 /// - Lifetime invariant: `deinit` stops and disposes the underlying `AudioUnit` before
@@ -18,10 +138,8 @@ final class AudioInputCapturer {
     private let sampleBuffer: UnsafeMutablePointer<Float>
     private let maxFrames: UInt32 = 4096
 
-    // Optional pre-allocated converter for hardware-locked sample-rate mismatches.
-    private let converter: AVAudioConverter?
-    private let srcPCMBuffer: AVAudioPCMBuffer?
-    private let dstPCMBuffer: AVAudioPCMBuffer?
+    // Optional pre-allocated C AudioConverter resampler for hardware-locked sample-rate mismatches.
+    private let resampler: RealTimeMonoResampler?
 
     init(
         deviceID: AudioDeviceID,
@@ -47,42 +165,18 @@ final class AudioInputCapturer {
         )
 
         if abs(captureSampleRate - targetSampleRate) > 1.0 {
-            guard let inFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: captureSampleRate,
-                channels: 1,
-                interleaved: false
-            ),
-            let outFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: targetSampleRate,
-                channels: 1,
-                interleaved: false
-            ),
-            let conv = AVAudioConverter(from: inFormat, to: outFormat) else {
-                throw NSError(
-                    domain: "AudioInputCapturer",
-                    code: -2,
-                    userInfo: [NSLocalizedDescriptionKey: "Sample rate mismatch: Input locked at \(Int(captureSampleRate)) Hz vs Output \(Int(targetSampleRate)) Hz."]
+            do {
+                self.resampler = try RealTimeMonoResampler(
+                    sourceSampleRate: captureSampleRate,
+                    targetSampleRate: targetSampleRate,
+                    maxInputFrames: maxFrames
                 )
+            } catch {
+                self.sampleBuffer.deallocate()
+                throw error
             }
-            let ratio = targetSampleRate / captureSampleRate
-            let dstCapacity = UInt32(ceil(Double(maxFrames) * ratio)) + 64
-            guard let srcBuf = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: maxFrames),
-                  let dstBuf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: dstCapacity) else {
-                throw NSError(
-                    domain: "AudioInputCapturer",
-                    code: -3,
-                    userInfo: [NSLocalizedDescriptionKey: "Failed to allocate sample-rate conversion buffers."]
-                )
-            }
-            self.converter = conv
-            self.srcPCMBuffer = srcBuf
-            self.dstPCMBuffer = dstBuf
         } else {
-            self.converter = nil
-            self.srcPCMBuffer = nil
-            self.dstPCMBuffer = nil
+            self.resampler = nil
         }
 
         var desc = AudioComponentDescription(
@@ -222,30 +316,9 @@ final class AudioInputCapturer {
         let err = AudioUnitRender(u, ioActionFlags, inTimeStamp, 1, inNumberFrames, &bufferList)
         guard err == noErr else { return err }
 
-        if let converter = converter,
-           let srcBuf = srcPCMBuffer,
-           let dstBuf = dstPCMBuffer,
-           let srcData = srcBuf.floatChannelData?[0],
-           let dstData = dstBuf.floatChannelData?[0] {
-            srcData.update(from: sampleBuffer, count: Int(inNumberFrames))
-            srcBuf.frameLength = inNumberFrames
-            dstBuf.frameLength = dstBuf.frameCapacity
-
-            // Safe because convert() calls the input block synchronously here; pre-macOS 27 SDKs declare it @Sendable.
-            nonisolated(unsafe) var didProvide = false
-            nonisolated(unsafe) let source = srcBuf
-            var convError: NSError?
-            let convStatus = converter.convert(to: dstBuf, error: &convError) { _, outStatus in
-                if didProvide {
-                    outStatus.pointee = .noDataNow
-                    return nil
-                }
-                didProvide = true
-                outStatus.pointee = .haveData
-                return source
-            }
-            if convStatus == .haveData || convStatus == .inputRanDry {
-                ringBuffer.write(from: dstData, count: Int(dstBuf.frameLength))
+        if let resampler = resampler {
+            resampler.process(input: sampleBuffer, frameCount: inNumberFrames) { outPtr, outCount in
+                ringBuffer.write(from: outPtr, count: outCount)
             }
         } else {
             ringBuffer.write(from: sampleBuffer, count: Int(inNumberFrames))

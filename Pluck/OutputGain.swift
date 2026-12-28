@@ -26,11 +26,11 @@ public enum OutputGain: Sendable {
     }
 
     public static func isUnity(_ db: Float) -> Bool {
-        db.isFinite && abs(db) < 0.05
+        GainMath.isUnity(db)
     }
 
     public static func isBoosted(_ db: Float) -> Bool {
-        db.isFinite && db >= 0.05
+        GainMath.isBoosted(db)
     }
 
     public static func clamp(_ db: Float) -> Float {
@@ -129,21 +129,14 @@ public enum OutputGain: Sendable {
     public static func formattedDB(_ db: Float) -> String {
         let clamped = clamp(db)
         if isMuted(clamped) { return "-∞ dB" }
-        if isUnity(clamped) { return "0.0 dB" }
-        return clamped > 0
-            ? String(format: "+%.1f dB", clamped)
-            : String(format: "%.1f dB", clamped)
+        return GainMath.formattedFiniteDB(clamped)
     }
 
     /// Compact title-bar badge text when gain is finite and non-zero (`nil` at unity or mute).
     public static func compactBadge(_ db: Float) -> String? {
         let clamped = clamp(db)
-        if isMuted(clamped) || isUnity(clamped) { return nil }
-        let isWhole = abs(clamped - clamped.rounded()) < 0.05
-        if clamped > 0 {
-            return isWhole ? String(format: "+%.0f dB", clamped) : String(format: "+%.1f dB", clamped)
-        }
-        return isWhole ? String(format: "%.0f dB", clamped) : String(format: "%.1f dB", clamped)
+        if isMuted(clamped) { return nil }
+        return GainMath.compactFiniteBadge(clamped)
     }
 }
 
@@ -243,10 +236,6 @@ public final class OutputGainModel: ObservableObject {
 
 /// Lock-free DSP state shared between callers (`setTargetGain`) and the real-time audio thread.
 private final class RampedGainDSPState: @unchecked Sendable {
-    /// 5 ms exponential smoothing time constant (~15 ms to 95%, ~23 ms to 99%),
-    /// eliminating zipper noise and mute/unmute clicks while feeling instantaneous.
-    static let smoothingTimeConstantSeconds: Double = 0.005
-
     private let targetGainBits: UnsafeMutablePointer<PluckAtomicUInt32>
     private var dspLoadMetricsRef: Unmanaged<DSPLoadMetrics>?
 
@@ -294,7 +283,7 @@ private final class RampedGainDSPState: @unchecked Sendable {
             timebaseNumer = 1
             timebaseDenom = 1
         }
-        smoothCoeff = Float(1.0 - exp(-1.0 / (Self.smoothingTimeConstantSeconds * safeRate)))
+        smoothCoeff = GainMath.smoothingCoefficient(sampleRate: safeRate)
         currentGain = loadTargetGain()
 
         let safeFrames = max(1, maxFrames)

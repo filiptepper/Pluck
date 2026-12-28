@@ -130,6 +130,53 @@ struct EngineToggleButton: View {
     }
 }
 
+/// Shared title-bar pill label for Input Gain and Output Gain buttons.
+private struct GainToolbarPillLabel: View {
+    let iconName: String
+    let isMuted: Bool
+    let badgeText: String?
+    let isBoosted: Bool
+    let foregroundColor: Color
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: iconName)
+                .font(.system(size: 13, weight: .regular))
+            if isMuted {
+                Text("Muted")
+                    .font(.system(size: 10.5, weight: .semibold))
+            } else if let badge = badgeText {
+                Text(badge)
+                    .font(.system(size: 10.5, weight: isBoosted ? .semibold : .medium, design: .monospaced))
+            }
+        }
+        .foregroundColor(foregroundColor)
+    }
+}
+
+/// Shared dB scale row beneath gain sliders with a positioned `0 dB` unity marker.
+private struct GainSliderScaleRow: View {
+    let minLabel: String
+    let maxLabel: String
+    let unityPosition: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Text(minLabel)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("0 dB")
+                    .position(x: geo.size.width * unityPosition, y: 6)
+                Text(maxLabel)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundColor(.secondary)
+        }
+        .frame(height: 12)
+    }
+}
+
 /// Title-bar button that opens the pre-Helix Input Gain popover. Observes `InputGainModel`
 /// directly so dragging the slider does not re-render `ContentView` or the hosted plugin editor.
 struct InputGainButton: View {
@@ -170,18 +217,13 @@ struct InputGainButton: View {
         Button {
             isPopoverPresented.toggle()
         } label: {
-            HStack(spacing: 3) {
-                Image(systemName: iconName)
-                    .font(.system(size: 13, weight: .regular))
-                if gainModel.isMuted {
-                    Text("Muted")
-                        .font(.system(size: 10.5, weight: .semibold))
-                } else if let badge = badgeText {
-                    Text(badge)
-                        .font(.system(size: 10.5, weight: isBoosted ? .semibold : .medium, design: .monospaced))
-                }
-            }
-            .foregroundColor(foregroundColor)
+            GainToolbarPillLabel(
+                iconName: iconName,
+                isMuted: gainModel.isMuted,
+                badgeText: badgeText,
+                isBoosted: isBoosted,
+                foregroundColor: foregroundColor
+            )
         }
         .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering,
                                             isSelected: isPopoverPresented,
@@ -325,19 +367,11 @@ private struct InputGainPopover: View {
                 )
                 .frame(height: 20)
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Text("-24 dB")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("0 dB")
-                            .position(x: geo.size.width * InputGain.unitySliderPosition, y: 6)
-                        Text("+24 dB")
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.secondary)
-                }
-                .frame(height: 12)
+                GainSliderScaleRow(
+                    minLabel: "-24 dB",
+                    maxLabel: "+24 dB",
+                    unityPosition: InputGain.unitySliderPosition
+                )
             }
 
             // Auto-Calibration row
@@ -428,6 +462,9 @@ private struct InputGainPopover: View {
         }
         .padding(14)
         .frame(width: 288)
+        .onDisappear {
+            gainModel.persistCurrentGain()
+        }
     }
 
     private func calibrationNoticeBanner(message: String, color: Color) -> some View {
@@ -550,18 +587,13 @@ struct OutputVolumeButton: View {
         Button {
             isPopoverPresented.toggle()
         } label: {
-            HStack(spacing: 3) {
-                Image(systemName: iconName)
-                    .font(.system(size: 13, weight: .regular))
-                if isMuted {
-                    Text("Muted")
-                        .font(.system(size: 10.5, weight: .semibold))
-                } else if let badge = badgeText {
-                    Text(badge)
-                        .font(.system(size: 10.5, weight: isBoosted ? .semibold : .medium, design: .monospaced))
-                }
-            }
-            .foregroundColor(foregroundColor)
+            GainToolbarPillLabel(
+                iconName: iconName,
+                isMuted: isMuted,
+                badgeText: badgeText,
+                isBoosted: isBoosted,
+                foregroundColor: foregroundColor
+            )
         }
         .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering,
                                             isSelected: isPopoverPresented,
@@ -650,19 +682,11 @@ private struct OutputVolumePopover: View {
                 )
                 .frame(height: 20)
 
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Text("-∞")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("0 dB")
-                            .position(x: geo.size.width * OutputGain.unitySliderPosition, y: 6)
-                        Text("+12 dB")
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundColor(.secondary)
-                }
-                .frame(height: 12)
+                GainSliderScaleRow(
+                    minLabel: "-∞",
+                    maxLabel: "+12 dB",
+                    unityPosition: OutputGain.unitySliderPosition
+                )
             }
 
             Divider()
@@ -679,6 +703,9 @@ private struct OutputVolumePopover: View {
         }
         .padding(14)
         .frame(width: 268)
+        .onDisappear {
+            gainModel.persistCurrentGain()
+        }
     }
 }
 
@@ -741,7 +768,8 @@ private struct ResettableGainSlider: NSViewRepresentable {
 
         @objc func valueChanged(_ sender: NSSlider) {
             parent.value = sender.doubleValue
-            if NSApp.currentEvent?.type == .leftMouseUp {
+            let eventType = NSApp.currentEvent?.type
+            if eventType != .leftMouseDragged && eventType != .leftMouseDown {
                 parent.onCommit()
             }
         }
@@ -993,7 +1021,7 @@ private struct TooltipPresenter<Content: View>: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ anchor: NSView, coordinator: Coordinator) {
-        coordinator.hide()
+        coordinator.close()
     }
 
     /// Owns the tooltip window for one anchor view.
@@ -1040,6 +1068,14 @@ private struct TooltipPresenter<Content: View>: NSViewRepresentable {
             guard let panel else { return }
             panel.parent?.removeChildWindow(panel)
             panel.orderOut(nil)
+        }
+
+        /// Detaches and closes the tooltip panel so removed toolbar items don't retain offscreen windows.
+        func close() {
+            hide()
+            panel?.close()
+            panel = nil
+            hostingView = nil
         }
 
         private func makePanel() -> NSPanel {

@@ -1030,7 +1030,7 @@ final class PluckTests: XCTestCase {
     }
 
     @MainActor
-    func testSwitchingToTheOtherPluginRelaunchesInsteadOfLoadingItInProcess() throws {
+    func testSwitchingToTheOtherPluginRelaunchesInsteadOfLoadingItInProcess() async throws {
         let tempDir = makeStateDirectory()
 
         let backend = MockAudioBackend()
@@ -1044,13 +1044,10 @@ final class PluckTests: XCTestCase {
             stateDirectoryURL: tempDir
         )
         var relaunches = 0
-        manager.relaunchHandler = { relaunches += 1 }
+        manager.relaunchHandler = { relaunches += 1; return true }
 
         manager.activate()
-        let deadline = Date().addingTimeInterval(5)
-        while manager.pluginLoadedInProcess == nil && Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await waitUntil { manager.pluginLoadedInProcess != nil }
         XCTAssertEqual(manager.pluginLoadedInProcess, .helixStadiumNative)
         let loadedUnit = try XCTUnwrap(manager.activeUnit)
 
@@ -1069,9 +1066,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testActivateFallsBackToStadiumWhenHelixNativeFailsToInstantiate() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         // User previously selected Helix Native, then deleted OG Native while macOS AU cache
         // still reports it as registered (so instantiate fails for 6HPA, succeeds for 6C63).
@@ -1102,9 +1097,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testActivateStopsInErrorWhenAllInstalledPluginsFailToInstantiate() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let defaults = makeIsolatedDefaults()
         defaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
@@ -1130,9 +1123,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testUnavailableSelectedPluginFallsBackToRemainingInstalledPlugin() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let defaults = makeIsolatedDefaults()
         defaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
@@ -1174,9 +1165,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testRescanSwitchesWhenLoadedPluginIsDeletedAndRetryDoesNotDoubleLoad() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let defaults = makeIsolatedDefaults()
         defaults.set(SupportedPlugin.helixNative.rawValue, forKey: "pluck.selectedPlugin")
@@ -1192,7 +1181,7 @@ final class PluckTests: XCTestCase {
             stateDirectoryURL: tempDir
         )
         var relaunches = 0
-        manager.relaunchHandler = { relaunches += 1 }
+        manager.relaunchHandler = { relaunches += 1; return true }
 
         manager.activate()
         await waitUntil { manager.loadedPlugin == .helixNative }
@@ -1227,9 +1216,7 @@ final class PluckTests: XCTestCase {
     }
 
     func testAudioComponentBundleLocatorFiltersDeletedAndIncompleteBundles() throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckComponents-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         func writeFakeComponent(
             name: String,
@@ -1433,7 +1420,7 @@ final class PluckTests: XCTestCase {
     }
 
     @MainActor
-    func testMIDIForwardingLifecycleDiagnosticsAndTestMIDI() throws {
+    func testMIDIForwardingLifecycleDiagnosticsAndTestMIDI() async throws {
         let pedal = MIDISource(endpointRef: 11, uniqueID: 777, name: "Airstep")
         let midiHW = MockMIDIHardware(sources: [pedal])
         let inputDev = AudioDevice(deviceID: 1, name: "Guitar In", uid: "in-1", inputChannels: 2, outputChannels: 0, sampleRate: 48000, isMultiOutput: false)
@@ -1469,18 +1456,12 @@ final class PluckTests: XCTestCase {
 
         engine.activate()
         // Wait for stand-in plugin load
-        let loadDeadline = Date().addingTimeInterval(5)
-        while engine.activeUnit == nil && Date() < loadDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await waitUntil { engine.activeUnit != nil }
         XCTAssertNotNil(engine.activeUnit)
 
         // While stopped: MIDI is monitored (amber LED, logged) but NOT forwarded to AU
         midiHW.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 1, controller: 69, value: 2))
-        let stopMsgDeadline = Date().addingTimeInterval(2)
-        while engine.midiManager.activityModel.lastEvent == nil && Date() < stopMsgDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await waitUntil { engine.midiManager.activityModel.lastEvent != nil }
         XCTAssertEqual(engine.midiManager.activityModel.lastEvent?.delivery, .engineStopped)
         XCTAssertEqual(engine.midiManager.activityModel.lastEvent?.sourceName, "Airstep")
         XCTAssertEqual(engine.midiManager.activityModel.activeLEDState, .engineStopped)
@@ -1490,17 +1471,11 @@ final class PluckTests: XCTestCase {
 
         // Start audio engine: MIDI now forwards to AU with AUEventSampleTimeImmediate and exact lengths
         engine.startEngine()
-        let startDeadline = Date().addingTimeInterval(5)
-        while !engine.isRunning && Date() < startDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await waitUntil { engine.isRunning }
         XCTAssertTrue(engine.isRunning)
 
         // Badge state follows the attached AU sink (published via a MainActor hop)
-        let forwardingDeadline = Date().addingTimeInterval(2)
-        while engine.midiManager.forwardingState != .forwarding && Date() < forwardingDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await waitUntil { engine.midiManager.forwardingState == .forwarding }
         XCTAssertEqual(engine.midiManager.forwardingState, .forwarding)
 
         // 3-byte CC from hardware + 2-byte PC from virtual port + Test MIDI helpers
@@ -1536,7 +1511,7 @@ final class PluckTests: XCTestCase {
     }
 
     @MainActor
-    func testMIDIConcurrentProducersAndSinkTogglingUnderTSan() {
+    func testMIDIConcurrentProducersAndSinkTogglingUnderTSan() async {
         let pedal = MIDISource(endpointRef: 1, uniqueID: 99, name: "Burst Pedal")
         let hw = MockMIDIHardware(sources: [pedal])
         let midi = MIDIManager(hardware: hw, userDefaults: makeIsolatedDefaults())
@@ -1582,7 +1557,7 @@ final class PluckTests: XCTestCase {
         }
 
         XCTAssertEqual(group.wait(timeout: .now() + 5), .success)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        try? await Task.sleep(nanoseconds: 150_000_000)
 
         let diagnostics = midi.buildDiagnosticsSection()
         XCTAssertTrue(diagnostics.contains("received=400"))
@@ -1598,7 +1573,7 @@ final class PluckTests: XCTestCase {
     }
 
     @MainActor
-    func testMIDINoPluginMIDIFallbackWhenAudioUnitHasNoScheduleBlock() {
+    func testMIDINoPluginMIDIFallbackWhenAudioUnitHasNoScheduleBlock() async {
         let pedal = MIDISource(endpointRef: 21, uniqueID: 888, name: "FootCtrlPlus")
         let midiHW = MockMIDIHardware(sources: [pedal])
         let inputDev = AudioDevice(deviceID: 1, name: "Guitar In", uid: "in-1", inputChannels: 2, outputChannels: 0, sampleRate: 48000, isMultiOutput: false)
@@ -1618,20 +1593,11 @@ final class PluckTests: XCTestCase {
             stateDirectoryURL: makeStateDirectory()
         )
         engine.activate()
-        let loadDeadline = Date().addingTimeInterval(5)
-        while engine.activeUnit == nil && Date() < loadDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await waitUntil { engine.activeUnit != nil }
 
         engine.startEngine()
-        let startDeadline = Date().addingTimeInterval(5)
-        while !engine.isRunning && Date() < startDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        let stateDeadline = Date().addingTimeInterval(2)
-        while engine.midiManager.forwardingState != .noPluginMIDI && Date() < stateDeadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
+        await waitUntil { engine.isRunning }
+        await waitUntil { engine.midiManager.forwardingState == .noPluginMIDI }
 
         XCTAssertEqual(engine.midiManager.forwardingState, .noPluginMIDI)
         XCTAssertEqual(engine.midiManager.sendNextSnapshotTest(), .noPluginMIDI)
@@ -1709,9 +1675,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testOutputGainLiveUpdateIsolationPersistenceAndDiagnostics() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let inputDev = AudioDevice(deviceID: 1, name: "Guitar In", uid: "in-1", inputChannels: 2, outputChannels: 0, sampleRate: 48000, isMultiOutput: false)
         let outputDev = AudioDevice(deviceID: 2, name: "Headphones", uid: "out-1", inputChannels: 0, outputChannels: 2, sampleRate: 48000, isMultiOutput: false)
@@ -1801,9 +1765,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testOutputGainChangedDuringPluginLoadIsNotOverwritten() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let inputDev = AudioDevice(deviceID: 1, name: "Guitar In", uid: "in-1", inputChannels: 2, outputChannels: 0, sampleRate: 48000, isMultiOutput: false)
         let outputDev = AudioDevice(deviceID: 2, name: "Headphones", uid: "out-1", inputChannels: 0, outputChannels: 2, sampleRate: 48000, isMultiOutput: false)
@@ -2075,9 +2037,7 @@ final class PluckTests: XCTestCase {
 
     @MainActor
     func testInputGainLiveUpdateIsolationPersistenceAndDiagnostics() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PluckTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let tempDir = makeStateDirectory()
 
         let inputDev = AudioDevice(deviceID: 1, name: "Guitar In", uid: "in-1", inputChannels: 2, outputChannels: 0, sampleRate: 48000, isMultiOutput: false)
         let outputDev = AudioDevice(deviceID: 2, name: "Headphones", uid: "out-1", inputChannels: 0, outputChannels: 2, sampleRate: 48000, isMultiOutput: false)
@@ -2363,7 +2323,7 @@ final class PluckTests: XCTestCase {
                 XCTAssertEqual(outData[i], expected, accuracy: 1e-5, "channels=\(testCase.channels) pick=\(testCase.pick) frame=\(i)")
             }
 
-            let metrics = ringBuffer.consumeInputMetrics()
+            let metrics = ringBuffer.consumeInputMetricsWithRawPeak()
             XCTAssertEqual(metrics.rms, expected, accuracy: 1e-4)
             XCTAssertEqual(metrics.peak, expected, accuracy: 1e-4)
         }
@@ -2742,7 +2702,7 @@ final class PluckTests: XCTestCase {
             stateDirectoryURL: makeStateDirectory()
         )
         var relaunches = 0
-        firstManager.relaunchHandler = { relaunches += 1 }
+        firstManager.relaunchHandler = { relaunches += 1; return true }
         firstManager.activate()
         await waitUntil { firstManager.isRunning && firstManager.pluginLoadedInProcess == .helixStadiumNative }
 
@@ -3218,7 +3178,7 @@ final class PluckTests: XCTestCase {
             stateDirectoryURL: makeStateDirectory()
         )
         var relaunches = 0
-        manager.relaunchHandler = { relaunches += 1 }
+        manager.relaunchHandler = { relaunches += 1; return true }
         manager.activate()
         await waitUntil { manager.pluginLoadedInProcess != nil }
 
@@ -4181,6 +4141,315 @@ final class PluckTests: XCTestCase {
         )
         XCTAssertFalse(controller.isWindowFullScreen)
         XCTAssertFalse(sidebarCollapsed)
+    }
+
+    // MARK: - Code Review Regression Tests
+
+    func testRealTimeMonoResamplerUpsampleAndDownsample() throws {
+        let cases: [(src: Float64, dst: Float64)] = [
+            (44100.0, 48000.0),
+            (48000.0, 44100.0)
+        ]
+
+        for testCase in cases {
+            let resampler = try RealTimeMonoResampler(
+                sourceSampleRate: testCase.src,
+                targetSampleRate: testCase.dst,
+                maxInputFrames: 512
+            )
+            let inputFrames = 256
+            let dcValue: Float = 0.5
+            let input = [Float](repeating: dcValue, count: inputFrames)
+            var collected: [Float] = []
+
+            for _ in 0..<6 {
+                input.withUnsafeBufferPointer { ptr in
+                    resampler.process(input: ptr.baseAddress!, frameCount: UInt32(inputFrames)) { outPtr, outCount in
+                        collected.append(contentsOf: UnsafeBufferPointer(start: outPtr, count: outCount))
+                    }
+                }
+            }
+
+            let expectedTotal = Double(inputFrames * 6) * (testCase.dst / testCase.src)
+            XCTAssertGreaterThan(Double(collected.count), expectedTotal * 0.9)
+            XCTAssertLessThan(Double(collected.count), expectedTotal * 1.1)
+            XCTAssertEqual(collected.last ?? 0.0, dcValue, accuracy: 0.02, "Failed steady-state DC for \(testCase.src) -> \(testCase.dst)")
+        }
+    }
+
+    @MainActor
+    func testMIDILearnCancelRaceReArmRaceAndRingOverflow() async {
+        let defaults = makeIsolatedDefaults()
+        let hw = MockMIDIHardware()
+        let pedal = MIDISource(endpointRef: 41, uniqueID: 4100, name: "Race Pedal")
+        hw.simulateSetupChanged(newSources: [pedal])
+
+        let manager = MIDIManager(hardware: hw, userDefaults: defaults)
+        manager.activate()
+
+        // 1. Capture followed by cancelLearn() before main-thread drain must discard stale capture.
+        manager.beginLearn(for: .mute)
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 4, controller: 77, value: 127))
+        manager.cancelLearn()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertNil(manager.learningAction)
+        XCTAssertEqual(manager.controlMappings[.mute]?.displayLabel, "Ch 1 · CC 102")
+
+        // 2. Capture followed immediately by re-arming Learn on another action must not overwrite or abort the new session.
+        manager.beginLearn(for: .mute)
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 4, controller: 78, value: 127))
+        manager.beginLearn(for: .bypassPlugin)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(manager.learningAction, .bypassPlugin)
+        XCTAssertEqual(manager.controlMappings[.mute]?.displayLabel, "Ch 1 · CC 102")
+
+        // 3. Overflowing the 64-slot ring buffer immediately after a Learn capture must still complete Learn cleanly.
+        hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 5, controller: 81, value: 127))
+        for i in 0..<100 {
+            hw.simulateHardwareMessage(from: pedal, message: .controlChange(channel: 5, controller: 1, value: UInt8(i % 128)))
+        }
+        await waitUntil { manager.learningAction == nil }
+        XCTAssertEqual(manager.controlMappings[.bypassPlugin]?.displayLabel, "Ch 5 · CC 81")
+
+        manager.stop()
+    }
+
+    func testMIDIMonitorIgnoredBadgeDistinguishesNoteOffAndUnsupported() {
+        let ccEntry = MIDIMonitorEntry(
+            id: 1,
+            timestamp: Date(),
+            sourceName: "Pedal",
+            message: .controlChange(channel: 1, controller: 102, value: 0),
+            delivery: .pluckConsumedRelease,
+            matchedAction: .mute
+        )
+        XCTAssertEqual(ccEntry.deliveryBadgeLabel, "Ignored: Out Mute (val < 64)")
+
+        let noteOffEntry = MIDIMonitorEntry(
+            id: 2,
+            timestamp: Date(),
+            sourceName: "Pedal",
+            message: MIDIMessage(status: 0x80, data1: 60, data2: 127, byteCount: 3),
+            delivery: .pluckConsumedRelease,
+            matchedAction: .mute
+        )
+        XCTAssertEqual(noteOffEntry.deliveryBadgeLabel, "Ignored: Out Mute (Note Off)")
+
+        let pitchBendEntry = MIDIMonitorEntry(
+            id: 3,
+            timestamp: Date(),
+            sourceName: "Pedal",
+            message: MIDIMessage(status: 0xE0, data1: 0, data2: 64, byteCount: 3),
+            delivery: .pluckConsumedRelease,
+            matchedAction: .mute
+        )
+        XCTAssertEqual(pitchBendEntry.deliveryBadgeLabel, "Ignored: Out Mute (unsupported)")
+    }
+
+    @MainActor
+    func testMIDIControlBindingCodableClampsAndDeduplicates() throws {
+        let corruptJSON = """
+        {
+          "mute": { "channel": 99, "kind": "controlChange", "number": 200, "triggerMode": "toggle", "passThroughToHelix": false },
+          "bypassPlugin": { "channel": 16, "kind": "controlChange", "number": 72, "triggerMode": "toggle", "passThroughToHelix": false },
+          "inputMute": { "channel": 0, "kind": "controlChange", "number": 10, "triggerMode": "toggle", "passThroughToHelix": false }
+        }
+        """.data(using: .utf8)!
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(corruptJSON, forKey: "pluck.midiControlMappings")
+
+        let manager = MIDIManager(hardware: MockMIDIHardware(), userDefaults: defaults)
+        // mute clamps channel 99 -> 16 and number 200 & 0x7F -> 72; duplicate bypassPlugin is dropped.
+        XCTAssertEqual(manager.controlMappings[.mute]?.channel, 16)
+        XCTAssertEqual(manager.controlMappings[.mute]?.number, 72)
+        XCTAssertNil(manager.controlMappings[.bypassPlugin])
+        // inputMute clamps channel 0 -> 1.
+        XCTAssertEqual(manager.controlMappings[.inputMute]?.channel, 1)
+        XCTAssertEqual(manager.controlMappings[.inputMute]?.number, 10)
+    }
+
+    @MainActor
+    func testPluginSwitchFailedRelaunchRollsBackAndStoppedSwitchDoesNotPromptResume() async {
+        let defaults = makeIsolatedDefaults()
+        defaults.set(SupportedPlugin.helixStadiumNative.rawValue, forKey: "pluck.selectedPlugin")
+
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: backend,
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        manager.relaunchHandler = { false }
+        manager.activate()
+        await waitUntil { manager.pluginLoadedInProcess == .helixStadiumNative }
+
+        // Failed relaunch must restore selectedPlugin + UserDefaults and surface error.
+        manager.selectPlugin(.helixNative)
+        XCTAssertEqual(manager.selectedPlugin, .helixStadiumNative)
+        XCTAssertEqual(defaults.string(forKey: "pluck.selectedPlugin"), SupportedPlugin.helixStadiumNative.rawValue)
+        XCTAssertFalse(defaults.bool(forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch))
+        XCTAssertFalse(defaults.bool(forKey: StartupPreferenceKeys.stoppedFromLiveOnPluginSwitch))
+        XCTAssertTrue(manager.engineState.isError)
+
+        // Successful relaunch while STOPPED sets stoppedFromLiveOnPluginSwitch = false, so next launch does NOT prompt resume.
+        manager.relaunchHandler = { true }
+        manager.selectPlugin(.helixNative)
+        XCTAssertEqual(manager.selectedPlugin, .helixNative)
+        XCTAssertTrue(defaults.bool(forKey: StartupPreferenceKeys.suppressAutoStartOnNextLaunch))
+        XCTAssertFalse(defaults.bool(forKey: StartupPreferenceKeys.stoppedFromLiveOnPluginSwitch))
+
+        let relaunchedBackend = MockAudioBackend()
+        relaunchedBackend.componentAvailable = true
+        relaunchedBackend.returnsStandInUnit = true
+        let relaunched = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: relaunchedBackend,
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        relaunched.activate()
+        await waitUntil { relaunched.loadedPlugin == .helixNative }
+        XCTAssertEqual(relaunched.engineState, .ready(.helixNative, stoppedForSwitch: false))
+        manager.stopEngineSynchronouslyForTermination()
+        relaunched.stopEngineSynchronouslyForTermination()
+    }
+
+    @MainActor
+    func testAudioEngineManagerCorruptBufferSizeDefaultIsClamped() {
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Int.max, forKey: "pluck.selectedBufferSize")
+        let manager = AudioEngineManager(
+            hardware: MockAudioHardware(devices: []),
+            backend: MockAudioBackend(),
+            userDefaults: defaults,
+            stateDirectoryURL: makeStateDirectory()
+        )
+        XCTAssertEqual(manager.selectedBufferSize, 4096)
+    }
+
+    @MainActor
+    func testFullScreenHelixMidTransitionToggleAndPreExistingFullScreen() {
+        let controller = LaunchFullScreenController(userDefaults: makeIsolatedDefaults())
+        var sidebarCollapsed = false
+        var nativeToggles = 0
+
+        // 1. Toggle ON, start native transition, then release (OFF) mid-animation: must reconcile and exit when animation finishes.
+        controller.setFullScreenHelix(
+            true,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: {
+                nativeToggles += 1
+                controller.beginTransitionForTesting()
+            }
+        )
+        XCTAssertTrue(sidebarCollapsed)
+        XCTAssertEqual(nativeToggles, 1)
+
+        controller.setFullScreenHelix(
+            false,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: { nativeToggles += 1 }
+        )
+        // Transition finished entering full screen -> pending OFF reconciles immediately.
+        controller.endTransitionForTesting(
+            isFullScreen: true,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: {
+                nativeToggles += 1
+                controller.setWindowFullScreenStateForTesting(false)
+            }
+        )
+        XCTAssertFalse(controller.isWindowFullScreen)
+        XCTAssertFalse(sidebarCollapsed)
+        XCTAssertEqual(nativeToggles, 2)
+
+        // 2. Pre-existing native full screen with visible sidebar: toggling Full-Screen Helix OFF must stay in full screen and restore sidebar.
+        controller.setWindowFullScreenStateForTesting(true)
+        sidebarCollapsed = false
+        nativeToggles = 0
+        controller.setFullScreenHelix(
+            true,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: { nativeToggles += 1 }
+        )
+        XCTAssertTrue(controller.isWindowFullScreen)
+        XCTAssertTrue(sidebarCollapsed)
+        XCTAssertEqual(nativeToggles, 0)
+
+        controller.setFullScreenHelix(
+            false,
+            isSidebarCollapsed: sidebarCollapsed,
+            setSidebarCollapsed: { sidebarCollapsed = $0 },
+            triggerNativeFullScreenToggle: { nativeToggles += 1 }
+        )
+        XCTAssertTrue(controller.isWindowFullScreen)
+        XCTAssertFalse(sidebarCollapsed)
+        XCTAssertEqual(nativeToggles, 0)
+    }
+
+    @MainActor
+    func testAUViewRepresentableFittedFrameGeometry() {
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let current = NSRect(x: 100, y: 200, width: 1000, height: 600)
+        let fitted = AUViewRepresentable.computeFittedFrame(
+            currentFrame: current,
+            currentContentSize: NSSize(width: 1000, height: 560),
+            chromeSize: NSSize(width: 0, height: 40),
+            nativeSize: NSSize(width: 1280, height: 720),
+            minimumEditorSize: CGSize(width: 853, height: 600),
+            sidebarWidth: 257,
+            visibleFrame: screen
+        )
+        // Clamped to 1440x900 screen, top edge pinned at y=800 (clamped >= 0).
+        XCTAssertEqual(fitted?.width, 1440)
+        XCTAssertEqual(fitted?.height, 760)
+        XCTAssertEqual(fitted?.minX, 0)
+        XCTAssertEqual(fitted?.maxY, 800)
+
+        // Negligible delta returns nil.
+        let unchanged = AUViewRepresentable.computeFittedFrame(
+            currentFrame: NSRect(x: 0, y: 0, width: 1200, height: 700),
+            currentContentSize: NSSize(width: 1200, height: 660),
+            chromeSize: NSSize(width: 0, height: 40),
+            nativeSize: NSSize(width: 943, height: 660),
+            minimumEditorSize: CGSize(width: 853, height: 600),
+            sidebarWidth: 257,
+            visibleFrame: screen
+        )
+        XCTAssertNil(unchanged)
+    }
+
+    @MainActor
+    func testStopEngineSynchronouslyForTerminationIsIdempotent() async {
+        let hw = MockAudioHardware(devices: [])
+        let backend = MockAudioBackend()
+        backend.componentAvailable = true
+        backend.returnsStandInUnit = true
+        let manager = AudioEngineManager(
+            hardware: hw,
+            backend: backend,
+            userDefaults: makeIsolatedDefaults(),
+            stateDirectoryURL: makeStateDirectory()
+        )
+        manager.activate()
+        await waitUntil { manager.activeUnit != nil }
+        let stopsBefore = backend.stopCount
+
+        manager.stopEngineSynchronouslyForTermination()
+        let stopsAfterFirst = backend.stopCount
+        manager.stopEngineSynchronouslyForTermination()
+
+        XCTAssertEqual(stopsAfterFirst, stopsBefore + 1)
+        XCTAssertEqual(backend.stopCount, stopsAfterFirst)
     }
 
     // MARK: - Opt-in Real Hardware Tests

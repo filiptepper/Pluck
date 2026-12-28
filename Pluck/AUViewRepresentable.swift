@@ -100,6 +100,20 @@ private final class AUPluginScrollView: NSScrollView {
     }
 }
 
+/// Container view that notifies its host once it attaches to an `NSWindow` so deferred
+/// window auto-fit runs reliably when an in-process AU editor loads before mounting.
+@MainActor
+private final class AUPluginContainerView: NSView {
+    var onWindowAttached: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            onWindowAttached?()
+        }
+    }
+}
+
 /// Hosts an `AVAudioUnit`'s native Cocoa `NSViewController` inside SwiftUI without
 /// letting fixed-size out-of-process AU views overflow or displace surrounding layout.
 public struct AUViewRepresentable: NSViewControllerRepresentable {
@@ -127,12 +141,25 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
 
     public func makeNSViewController(context: Context) -> NSViewController {
         let containerVC = NSViewController()
-        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let rootView = AUPluginContainerView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         rootView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         rootView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         rootView.setContentHuggingPriority(.defaultLow, for: .horizontal)
         rootView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        rootView.onWindowAttached = { [weak coordinator = context.coordinator, weak containerView = rootView] in
+            guard let coordinator, let containerView,
+                  let pendingSize = coordinator.pendingNativeSizeForWindowFit else { return }
+            coordinator.pendingNativeSizeForWindowFit = nil
+            Self.fitWindowToPlugin(
+                nativeSize: pendingSize,
+                containerView: containerView,
+                minimumEditorSize: coordinator.minimumEditorSize,
+                sidebarWidth: coordinator.sidebarWidth,
+                shouldSkipWindowResize: coordinator.shouldSkipWindowResize
+            )
+        }
         containerVC.view = rootView
+        syncCoordinator(context.coordinator)
         loadEditor(into: containerVC, coordinator: context.coordinator)
         return containerVC
     }
@@ -143,16 +170,30 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
     }
 
     public func updateNSViewController(_ nsViewController: NSViewController, context: Context) {
+        syncCoordinator(context.coordinator)
+        if let scrollView = context.coordinator.scrollView,
+           scrollView.minimumDocumentSize != minimumEditorSize {
+            scrollView.minimumDocumentSize = minimumEditorSize
+        }
+
         let currentID = audioUnit.map(ObjectIdentifier.init)
         if context.coordinator.loadedAudioUnitID != currentID {
             loadEditor(into: nsViewController, coordinator: context.coordinator)
         }
     }
 
+    private func syncCoordinator(_ coordinator: Coordinator) {
+        coordinator.minimumEditorSize = minimumEditorSize
+        coordinator.sidebarWidth = sidebarWidth
+        coordinator.shouldSkipWindowResize = shouldSkipWindowResize
+    }
+
     private func loadEditor(into containerVC: NSViewController, coordinator: Coordinator) {
         coordinator.requestGeneration += 1
         let generation = coordinator.requestGeneration
         coordinator.loadedAudioUnitID = audioUnit.map(ObjectIdentifier.init)
+        coordinator.pendingNativeSizeForWindowFit = nil
+        coordinator.scrollView = nil
 
         for child in containerVC.children {
             child.view.removeFromSuperview()
@@ -222,48 +263,64 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
 
                 // The plugin's default size isn't a minimum (both Helix editors lay out at any
                 // size), so the floor is the plugin's minimum editor size instead.
-                scrollView.minimumDocumentSize = minimumEditorSize
+                scrollView.minimumDocumentSize = coordinator.minimumEditorSize
+                coordinator.scrollView = scrollView
 
                 if nativeSize.width > 0 && nativeSize.height > 0 {
-                    self.fitWindowToPlugin(nativeSize: nativeSize, containerView: containerVC.view)
+                    if containerVC.view.window != nil {
+                        coordinator.pendingNativeSizeForWindowFit = nil
+                        Self.fitWindowToPlugin(
+                            nativeSize: nativeSize,
+                            containerView: containerVC.view,
+                            minimumEditorSize: coordinator.minimumEditorSize,
+                            sidebarWidth: coordinator.sidebarWidth,
+                            shouldSkipWindowResize: coordinator.shouldSkipWindowResize
+                        )
+                    } else {
+                        coordinator.pendingNativeSizeForWindowFit = nativeSize
+                    }
                 }
             }
         }
     }
 
-    private func fitWindowToPlugin(nativeSize: NSSize, containerView: NSView) {
-        guard let window = containerView.window,
-              !window.styleMask.contains(.fullScreen),
-              !shouldSkipWindowResize() else { return }
-
+    /// Computes a screen-clamped window frame that fits `nativeSize` alongside `sidebarWidth`
+    /// while pinning the window's top edge in place. Returns `nil` when the delta is negligible.
+    static func computeFittedFrame(
+        currentFrame: NSRect,
+        currentContentSize: NSSize,
+        chromeSize: NSSize,
+        nativeSize: NSSize,
+        minimumEditorSize: CGSize,
+        sidebarWidth: CGFloat,
+        visibleFrame: NSRect?
+    ) -> NSRect? {
         let desiredContentWidth = sidebarWidth + nativeSize.width
         let desiredContentHeight = max(minimumEditorSize.height, nativeSize.height)
-
         var targetContentSize = NSSize(width: desiredContentWidth, height: desiredContentHeight)
 
-        if let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame {
-            let frameRect = window.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize))
-            let chromeWidth = frameRect.width - targetContentSize.width
-            let chromeHeight = frameRect.height - targetContentSize.height
-            let maxContentWidth = max(sidebarWidth + minimumEditorSize.width, visibleFrame.width - chromeWidth)
-            let maxContentHeight = max(minimumEditorSize.height, visibleFrame.height - chromeHeight)
+        if let visibleFrame {
+            let maxContentWidth = max(sidebarWidth + minimumEditorSize.width, visibleFrame.width - chromeSize.width)
+            let maxContentHeight = max(minimumEditorSize.height, visibleFrame.height - chromeSize.height)
             targetContentSize.width = min(targetContentSize.width, maxContentWidth)
             targetContentSize.height = min(targetContentSize.height, maxContentHeight)
         }
 
-        let currentContentSize = window.contentRect(forFrameRect: window.frame).size
         guard abs(currentContentSize.width - targetContentSize.width) > 2 ||
               abs(currentContentSize.height - targetContentSize.height) > 2 else {
-            return
+            return nil
         }
 
-        let newFrameSize = window.frameRect(forContentRect: NSRect(origin: .zero, size: targetContentSize)).size
+        let newFrameSize = NSSize(
+            width: targetContentSize.width + chromeSize.width,
+            height: targetContentSize.height + chromeSize.height
+        )
         var newOrigin = NSPoint(
-            x: window.frame.origin.x,
-            y: window.frame.maxY - newFrameSize.height
+            x: currentFrame.origin.x,
+            y: currentFrame.maxY - newFrameSize.height
         )
 
-        if let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame {
+        if let visibleFrame {
             if newOrigin.x + newFrameSize.width > visibleFrame.maxX {
                 newOrigin.x = max(visibleFrame.minX, visibleFrame.maxX - newFrameSize.width)
             }
@@ -275,7 +332,37 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
             }
         }
 
-        window.setFrame(NSRect(origin: newOrigin, size: newFrameSize), display: true, animate: true)
+        return NSRect(origin: newOrigin, size: newFrameSize)
+    }
+
+    private static func fitWindowToPlugin(
+        nativeSize: NSSize,
+        containerView: NSView,
+        minimumEditorSize: CGSize,
+        sidebarWidth: CGFloat,
+        shouldSkipWindowResize: @MainActor () -> Bool
+    ) {
+        guard let window = containerView.window,
+              !window.styleMask.contains(.fullScreen),
+              !shouldSkipWindowResize() else { return }
+
+        let currentContentSize = window.contentRect(forFrameRect: window.frame).size
+        let frameForZeroContent = window.frameRect(forContentRect: .zero).size
+        let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
+
+        guard let targetFrame = computeFittedFrame(
+            currentFrame: window.frame,
+            currentContentSize: currentContentSize,
+            chromeSize: frameForZeroContent,
+            nativeSize: nativeSize,
+            minimumEditorSize: minimumEditorSize,
+            sidebarWidth: sidebarWidth,
+            visibleFrame: visibleFrame
+        ) else {
+            return
+        }
+
+        window.setFrame(targetFrame, display: true, animate: true)
     }
 
     private func showEmptyMessage(vc: NSViewController, message: String) {
@@ -292,5 +379,10 @@ public struct AUViewRepresentable: NSViewControllerRepresentable {
     public final class Coordinator {
         var loadedAudioUnitID: ObjectIdentifier?
         var requestGeneration: Int = 0
+        var minimumEditorSize: CGSize = .zero
+        var sidebarWidth: CGFloat = 257
+        var shouldSkipWindowResize: @MainActor () -> Bool = { false }
+        fileprivate weak var scrollView: AUPluginScrollView?
+        var pendingNativeSizeForWindowFit: NSSize?
     }
 }

@@ -95,7 +95,16 @@ public struct MIDIMonitorEntry: Identifiable, Equatable, Sendable {
         case .learned:
             return matchedAction.map { "Learned: \($0.shortLogLabel)" } ?? "Learned"
         case .pluckConsumedRelease:
-            return matchedAction.map { "Ignored: \($0.shortLogLabel) (val < 64)" } ?? "Ignored (val < 64)"
+            let reason: String
+            switch message.statusType {
+            case 0xB0:
+                reason = "val < 64"
+            case 0x80, 0x90:
+                reason = "Note Off"
+            default:
+                reason = "unsupported"
+            }
+            return matchedAction.map { "Ignored: \($0.shortLogLabel) (\(reason))" } ?? "Ignored (\(reason))"
         default:
             return delivery.label
         }
@@ -135,6 +144,8 @@ final class MIDISink: @unchecked Sendable {
     private var acceptVirtual: Bool = true
     private var controlMappings: [(PluckMIDIAction, MIDIControlBinding)] = []
     private var learningAction: PluckMIDIAction? = nil
+    private var learnGeneration: UInt64 = 0
+    private var pendingLearnCapture: (generation: UInt64, action: PluckMIDIAction, binding: MIDIControlBinding)? = nil
 
     func setEngineActive(scheduleBlock: AUScheduleMIDIEventBlock?) {
         lock.withLock {
@@ -167,9 +178,30 @@ final class MIDISink: @unchecked Sendable {
         }
     }
 
-    func setLearningAction(_ action: PluckMIDIAction?) {
+    func beginLearn(for action: PluckMIDIAction, generation: UInt64) {
         lock.withLock {
             self.learningAction = action
+            self.learnGeneration = generation
+            self.pendingLearnCapture = nil
+        }
+    }
+
+    func cancelLearn() {
+        lock.withLock {
+            self.learningAction = nil
+            self.pendingLearnCapture = nil
+        }
+    }
+
+    func hasPendingLearnCapture() -> Bool {
+        lock.withLock { pendingLearnCapture != nil }
+    }
+
+    func takePendingLearnCapture() -> (generation: UInt64, action: PluckMIDIAction, binding: MIDIControlBinding)? {
+        lock.withLock {
+            let capture = pendingLearnCapture
+            pendingLearnCapture = nil
+            return capture
         }
     }
 
@@ -205,7 +237,8 @@ final class MIDISink: @unchecked Sendable {
             if origin != .testSender {
                 // Active MIDI Learn captures the first valid press/trigger without forwarding to Helix.
                 if let targetAction = learningAction {
-                    if MIDIControlBinding.fromLearnCandidate(message) != nil {
+                    if let binding = MIDIControlBinding.fromLearnCandidate(message) {
+                        pendingLearnCapture = (learnGeneration, targetAction, binding)
                         learningAction = nil
                         return MIDISinkDecision(
                             delivery: .learned,
@@ -263,11 +296,6 @@ final class MIDISink: @unchecked Sendable {
             let status = deliverLocked(message)
             return MIDISinkDecision(delivery: status, matchedActionTag: 0, triggerIntent: .none, isLearnCapture: false)
         }
-    }
-
-    /// Convenience wrapper returning just the delivery status.
-    func deliver(_ message: MIDIMessage, origin: MIDISourceOrigin) -> MIDIDeliveryStatus {
-        process(message, origin: origin).delivery
     }
 
     private func deliverLocked(_ message: MIDIMessage) -> MIDIDeliveryStatus {
@@ -334,12 +362,14 @@ public final class MIDIActivityModel: ObservableObject {
         activeLEDState = .idle
     }
 
+    private static func formatLogLine(_ entry: MIDIMonitorEntry) -> String {
+        let hintSuffix = entry.message.helixHint.map { " (\($0))" } ?? ""
+        return "[\(entry.formattedTimestamp)] [\(entry.sourceName)] \(entry.message.shortDescription)\(hintSuffix) — \(entry.deliveryBadgeLabel)"
+    }
+
     public func formatLogForCopy() -> String {
         guard !recentEvents.isEmpty else { return "No MIDI events captured." }
-        return recentEvents.reversed().map { entry in
-            let hintSuffix = entry.message.helixHint.map { " (\($0))" } ?? ""
-            return "[\(entry.formattedTimestamp)] [\(entry.sourceName)] \(entry.message.shortDescription)\(hintSuffix) — \(entry.deliveryBadgeLabel)"
-        }.joined(separator: "\n")
+        return recentEvents.reversed().map(Self.formatLogLine).joined(separator: "\n")
     }
 
     /// Formats the rolling log with metadata header for saving as a plain-text `.txt` file.
@@ -355,10 +385,7 @@ public final class MIDIActivityModel: ObservableObject {
         guard !recentEvents.isEmpty else {
             return (header + ["No MIDI events captured."]).joined(separator: "\n") + "\n"
         }
-        let body = recentEvents.reversed().map { entry in
-            let hintSuffix = entry.message.helixHint.map { " (\($0))" } ?? ""
-            return "[\(entry.formattedTimestamp)] [\(entry.sourceName)] \(entry.message.shortDescription)\(hintSuffix) — \(entry.deliveryBadgeLabel)"
-        }
+        let body = recentEvents.reversed().map(Self.formatLogLine)
         return (header + body).joined(separator: "\n") + "\n"
     }
 
@@ -458,6 +485,7 @@ public final class MIDIManager: ObservableObject {
     private var isActivated = false
     private var isSuppressingDidSet = false
     private var nextEntryID: UInt64 = 1
+    private var activeLearnGeneration: UInt64 = 0
     private var drainScratch: [MIDIRawEvent] = []
     private var lastDrainUptime: TimeInterval = 0
     private var throttleWorkItem: DispatchWorkItem?
@@ -586,22 +614,20 @@ public final class MIDIManager: ObservableObject {
 
     // MARK: - Pluck Control & MIDI Learn
 
-    /// Arms MIDI Learn for `action`. The next valid CC (>0), Note On (vel>0), or PC message
+    /// Arms MIDI Learn for `action`. The next valid CC (`0...127`), Note On (vel>0), or PC message
     /// will be captured and bound without forwarding it to Helix.
     public func beginLearn(for action: PluckMIDIAction) {
         learnReassignedNotice = nil
+        activeLearnGeneration &+= 1
         learningAction = action
-        sink.setLearningAction(action)
+        sink.beginLearn(for: action, generation: activeLearnGeneration)
     }
 
     /// Cancels any active MIDI Learn session and resumes normal routing.
     public func cancelLearn() {
-        guard learningAction != nil else {
-            sink.setLearningAction(nil)
-            return
-        }
+        activeLearnGeneration &+= 1
+        sink.cancelLearn()
         learningAction = nil
-        sink.setLearningAction(nil)
     }
 
     /// Sets or removes a binding for `action`. If another action already uses the same
@@ -616,12 +642,9 @@ public final class MIDIManager: ObservableObject {
                 }
             }
             controlMappings[action] = binding
+            learnReassignedNotice = movedFrom.map { "Moved \(binding.displayLabel) from \($0.displayName)." }
         } else {
             controlMappings[action] = nil
-        }
-
-        if let movedFrom, let binding {
-            learnReassignedNotice = "Moved \(binding.displayLabel) from \(movedFrom.displayName)."
         }
 
         persistMappings(controlMappings)
@@ -869,7 +892,7 @@ public final class MIDIManager: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         let elapsed = now - lastDrainUptime
         let minInterval: TimeInterval = 0.05 // 20 Hz ceiling
-        let isUrgent = ringBuffer.takeHasUrgentEvent()
+        let isUrgent = ringBuffer.takeHasUrgentEvent() || sink.hasPendingLearnCapture()
 
         if isUrgent || elapsed >= minInterval {
             throttleWorkItem?.cancel()
@@ -891,6 +914,12 @@ public final class MIDIManager: ObservableObject {
 
     private func drainEventsOnMain() {
         lastDrainUptime = ProcessInfo.processInfo.systemUptime
+        if let capture = sink.takePendingLearnCapture(),
+           capture.generation == activeLearnGeneration,
+           learningAction == capture.action {
+            completeLearnCapture(capture.binding, for: capture.action)
+        }
+
         ringBuffer.drain(into: &drainScratch)
         guard !drainScratch.isEmpty else { return }
 
@@ -900,12 +929,6 @@ public final class MIDIManager: ObservableObject {
 
         for raw in drainScratch {
             let matchedAction = PluckMIDIAction(rawTag: raw.matchedActionTag)
-
-            if raw.isLearnCapture,
-               let action = matchedAction,
-               let candidate = MIDIControlBinding.fromLearnCandidate(raw.message) {
-                completeLearnCapture(candidate, for: action)
-            }
 
             if raw.triggerIntent != .none, let action = matchedAction {
                 pendingActions.append((action, raw.triggerIntent))
@@ -945,19 +968,8 @@ public final class MIDIManager: ObservableObject {
     }
 
     private func completeLearnCapture(_ binding: MIDIControlBinding, for action: PluckMIDIAction) {
-        var movedFrom: PluckMIDIAction? = nil
-        for other in PluckMIDIAction.allCases where other != action {
-            if let existing = controlMappings[other], existing.sameMessageSource(as: binding) {
-                movedFrom = other
-                controlMappings[other] = nil
-            }
-        }
-        controlMappings[action] = binding
+        setBinding(binding, for: action)
         learningAction = nil
-        learnReassignedNotice = movedFrom.map { "Moved \(binding.displayLabel) from \($0.displayName)." }
-        persistMappings(controlMappings)
-        sink.setControlMappings(controlMappings)
-        sink.setLearningAction(nil)
     }
 
     private func resolveSourceName(for raw: MIDIRawEvent) -> String {
@@ -1033,8 +1045,10 @@ public final class MIDIManager: ObservableObject {
             return MIDIControlBinding.defaultMappings
         }
         var result: [PluckMIDIAction: MIDIControlBinding] = [:]
-        for (key, binding) in decoded {
-            if let action = PluckMIDIAction(rawValue: key) {
+        for action in PluckMIDIAction.allCases {
+            guard let binding = decoded[action.rawValue] else { continue }
+            let isDuplicate = result.values.contains { $0.sameMessageSource(as: binding) }
+            if !isDuplicate {
                 result[action] = binding
             }
         }

@@ -179,38 +179,3 @@ public final class DonationPromptController {
         }
     }
 }
-
-/// Zero-size bridge attached to the main window so `DonationPromptController` can attach its sheet.
-struct DonationPromptAccessor: NSViewRepresentable {
-    let controller: DonationPromptController
-
-    func makeNSView(context: Context) -> WindowObserverView {
-        let view = WindowObserverView(frame: .zero)
-        view.isHidden = true
-        view.onWindowAttached = { [controller] window in
-            controller.attachIfNeeded(to: window)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: WindowObserverView, context: Context) {
-        nsView.onWindowAttached = { [controller] window in
-            controller.attachIfNeeded(to: window)
-        }
-        if let window = nsView.window {
-            controller.attachIfNeeded(to: window)
-        }
-    }
-
-    @MainActor
-    final class WindowObserverView: NSView {
-        var onWindowAttached: ((NSWindow) -> Void)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let window {
-                onWindowAttached?(window)
-            }
-        }
-    }
-}

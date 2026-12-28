@@ -57,6 +57,7 @@ jobs:
           ALLOW_UNSIGNED="false"
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_ALLOW_UNSIGNED" = "true" ]; then
             ALLOW_UNSIGNED="true"
+            PRERELEASE="true"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -197,12 +198,7 @@ jobs:
           SIGNED_MODE: ${{ steps.sign.outputs.signed_mode }}
           SIGN_IDENTITY: ${{ steps.sign.outputs.sign_identity }}
         run: |
-          rm -rf build/DMG
-          mkdir -p build/DMG
-          cp -R build/Release/Pluck.app build/DMG/
-          ln -s /Applications build/DMG/Applications
-          hdiutil create -volname "Pluck" -srcfolder build/DMG -ov -format UDZO "Pluck-${TAG}.dmg"
-          rm -rf build/DMG
+          ./scripts/package_dmg.sh build/Release/Pluck.app "Pluck-${TAG}.dmg"
 
           if [ "$SIGNED_MODE" = "developer_id" ]; then
             codesign --force --timestamp --sign "$SIGN_IDENTITY" "Pluck-${TAG}.dmg"
@@ -324,7 +320,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Update Sparkle Appcast (gh-pages)
-        if: steps.vars.outputs.prerelease != 'true'
+        if: steps.vars.outputs.prerelease != 'true' && steps.notarize.outputs.notarized == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.vars.outputs.tag }}

@@ -102,10 +102,7 @@ final class DSPLoadMetrics: @unchecked Sendable {
 
         pluck_atomic_u32_store_relaxed(avgLoadBits, emaLoad.bitPattern)
 
-        let prevPeak = Float(bitPattern: pluck_atomic_u32_load_relaxed(windowPeakBits))
-        if instantLoad > prevPeak {
-            pluck_atomic_u32_store_relaxed(windowPeakBits, instantLoad.bitPattern)
-        }
+        pluck_atomic_u32_max_float_bits(windowPeakBits, instantLoad)
 
         if instantLoad >= CPUMeter.overloadThreshold {
             _ = pluck_atomic_u32_fetch_add_relaxed(overloadCount, 1)

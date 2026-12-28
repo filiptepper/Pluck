@@ -44,7 +44,6 @@ final class UpdateController: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
         DonationPromptController.markInternalRelaunch(in: userDefaults)
-        audioManager?.savePluginState()
         audioManager?.stopEngineSynchronouslyForTermination()
     }
 }

@@ -113,13 +113,16 @@ public final class MIDIPanelController: NSObject, ObservableObject, NSWindowDele
             controller: self,
             manager: manager,
             midiManager: manager.midiManager,
-            fullScreenController: fullScreenController
+            activityModel: manager.midiManager.activityModel,
+            fullScreenController: fullScreenController,
+            onLayoutHeightMayChange: { [weak self] in
+                DispatchQueue.main.async { [weak self] in
+                    self?.updatePanelSizeKeepingTopEdge()
+                }
+            }
         )
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
-        if #available(macOS 13.0, *) {
-            hostingView.sizingOptions = .intrinsicContentSize
-        }
         newPanel.contentView = hostingView
         newPanel.setContentSize(hostingView.fittingSize)
         self.panel = newPanel
@@ -156,12 +159,15 @@ public final class MIDIPanelController: NSObject, ObservableObject, NSWindowDele
     }
 }
 
-/// Thin wrapper binding `MIDIPanelController.selectedTab` to `MIDIPanelView`.
+/// Thin wrapper binding `MIDIPanelController.selectedTab` to `MIDIPanelView` and keeping
+/// the panel's top edge pinned when dynamic content changes height on any macOS version.
 private struct MIDIPanelHostView: View {
     @ObservedObject var controller: MIDIPanelController
     @ObservedObject var manager: AudioEngineManager
     @ObservedObject var midiManager: MIDIManager
+    @ObservedObject var activityModel: MIDIActivityModel
     let fullScreenController: LaunchFullScreenController?
+    let onLayoutHeightMayChange: () -> Void
 
     var body: some View {
         MIDIPanelView(
@@ -170,5 +176,16 @@ private struct MIDIPanelHostView: View {
             fullScreenController: fullScreenController,
             selectedTab: $controller.selectedTab
         )
+        .onChange(of: midiManager.learnReassignedNotice) { _ in
+            onLayoutHeightMayChange()
+        }
+        .onChange(of: midiManager.learningAction) { _ in
+            onLayoutHeightMayChange()
+        }
+        .onChange(of: activityModel.recentEvents.count) { newCount in
+            if newCount <= 12 {
+                onLayoutHeightMayChange()
+            }
+        }
     }
 }
