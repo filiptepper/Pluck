@@ -18,18 +18,13 @@ Pull requests touching `site/` automatically get preview URLs. macOS CI (`.githu
 
 Drop real PNG screenshots into `site/assets/screenshots/` using the same filenames (or update `width`/`height` in `index.html` if aspect ratios change):
 
-- `site/assets/screenshots/hero-main.png` (currently `1600×1000`) — Main window with Line 6 Helix Native and sidebar
-- `site/assets/screenshots/audio-controls.png` (currently `1200×900`) — Audio routing, buffer size, latency readout, and VU meters
-- `site/assets/screenshots/midi-setup.png` (currently `1200×900`) — MIDI sources, Bluetooth MIDI pairing, and MIDI Monitor
+- `site/assets/screenshots/hero-main.webp` (currently `1920×976`) — Main window with Line 6 Helix Native and sidebar
+- `site/assets/screenshots/audio-controls.webp` (currently `512×748`) — Audio routing, buffer size, latency readout, and VU meters
+- `site/assets/screenshots/midi-setup.webp` (currently `1120×646`) — MIDI sources, Bluetooth MIDI pairing, and MIDI Monitor
 
-## Configure Custom Domain
+## Custom Domain
 
-Once your domain is connected to Cloudflare Pages, replace `YOUR-DOMAIN.com` in:
-
-- `site/index.html` (canonical, Open Graph, and Twitter Card URLs)
-- `site/docs/index.html` (canonical and Open Graph URLs)
-- `site/robots.txt`
-- `site/sitemap.xml`
+Canonical URLs, Open Graph metadata, `robots.txt`, and `sitemap.xml` are configured for `https://getpluckapp.com`.
 
 ## Local Preview
 
