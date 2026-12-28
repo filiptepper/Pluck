@@ -130,6 +130,386 @@ struct EngineToggleButton: View {
     }
 }
 
+/// Title-bar button that opens the pre-Helix Input Gain popover. Observes `InputGainModel`
+/// directly so dragging the slider does not re-render `ContentView` or the hosted plugin editor.
+struct InputGainButton: View {
+    @ObservedObject var gainModel: InputGainModel
+    let meterModel: AudioMeterModel
+    let isEngineRunning: Bool
+    let hasAcousticFeedbackRisk: Bool
+
+    @State private var isPopoverPresented = false
+    @State private var isHovering = false
+
+    private var iconName: String {
+        gainModel.isMuted ? "mic.slash.fill" : "mic.fill"
+    }
+
+    private var badgeText: String? {
+        InputGain.compactBadge(gainModel.gainDB)
+    }
+
+    private var isBoosted: Bool {
+        !gainModel.isMuted && InputGain.isBoosted(gainModel.gainDB)
+    }
+
+    private var foregroundColor: Color {
+        if gainModel.isMuted { return .red }
+        if isBoosted { return .orange }
+        return (isHovering || isPopoverPresented) ? .primary : .secondary
+    }
+
+    private var tooltipTitle: String {
+        if gainModel.isMuted {
+            return "Input Gain (Muted)"
+        }
+        return "Input Gain (\(InputGain.formattedDB(gainModel.gainDB)))"
+    }
+
+    var body: some View {
+        Button {
+            isPopoverPresented.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: iconName)
+                    .font(.system(size: 13, weight: .regular))
+                if gainModel.isMuted {
+                    Text("Muted")
+                        .font(.system(size: 10.5, weight: .semibold))
+                } else if let badge = badgeText {
+                    Text(badge)
+                        .font(.system(size: 10.5, weight: isBoosted ? .semibold : .medium, design: .monospaced))
+                }
+            }
+            .foregroundColor(foregroundColor)
+        }
+        .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering,
+                                            isSelected: isPopoverPresented,
+                                            width: (!gainModel.isMuted && badgeText == nil) ? 30 : nil,
+                                            horizontalPadding: 7))
+        .contextMenu {
+            Button(gainModel.isMuted ? "Unmute Input" : "Mute Input") {
+                gainModel.toggleMute()
+            }
+            Button("Reset Input Gain (0 dB)") {
+                gainModel.reset()
+            }
+            .disabled(InputGain.isUnity(gainModel.gainDB))
+            Button("Auto-Calibrate Input…") {
+                isPopoverPresented = true
+                gainModel.beginCalibration()
+            }
+            .disabled(!isEngineRunning)
+            Divider()
+            ForEach(gainModel.slots) { slot in
+                if let saved = slot.gainDB {
+                    Button("\(slot.name) (\(InputGain.formattedDB(saved)))") {
+                        gainModel.applySlot(slot.id)
+                    }
+                }
+            }
+            Menu("Save Current to…") {
+                ForEach(gainModel.slots) { slot in
+                    Button(slot.name) {
+                        gainModel.saveCurrentGain(toSlot: slot.id)
+                    }
+                }
+            }
+        }
+        .modifier(TitleBarHoverTooltip(
+            title: tooltipTitle,
+            shortcut: ["⇧", "⌥", "⌘", "↑↓"],
+            isHovering: $isHovering,
+            isSuppressed: isPopoverPresented
+        ))
+        .accessibilityLabel("Input Gain")
+        .accessibilityValue(gainModel.isMuted ? "Muted, \(InputGain.formattedDB(gainModel.gainDB))" : InputGain.formattedDB(gainModel.gainDB))
+        .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
+            InputGainPopover(
+                gainModel: gainModel,
+                meterModel: meterModel,
+                isEngineRunning: isEngineRunning,
+                hasAcousticFeedbackRisk: hasAcousticFeedbackRisk
+            )
+        }
+    }
+}
+
+/// Compact popover for adjusting pre-Helix input gain (-24 to +24 dB), independent click-free
+/// Input Mute, 1-click Auto-Calibration, 3 Guitar Slots, and live peak-hold/sweet-spot IN meter.
+private struct InputGainPopover: View {
+    @ObservedObject var gainModel: InputGainModel
+    let meterModel: AudioMeterModel
+    let isEngineRunning: Bool
+    let hasAcousticFeedbackRisk: Bool
+
+    @State private var renamingSlotID: Int? = nil
+    @State private var renameDraft: String = ""
+
+    private var sliderBinding: Binding<Double> {
+        Binding(
+            get: { InputGain.sliderPosition(for: gainModel.gainDB) },
+            set: { gainModel.setGainDB(InputGain.db(fromSliderPosition: $0), persist: false) }
+        )
+    }
+
+    private var isBoosted: Bool {
+        InputGain.isBoosted(gainModel.gainDB)
+    }
+
+    private var showFeedbackGuard: Bool {
+        hasAcousticFeedbackRisk && isBoosted
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 8) {
+                Text("Input Gain")
+                    .font(.headline)
+
+                Spacer()
+
+                Text(InputGain.formattedDB(gainModel.gainDB))
+                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                    .foregroundColor(gainModel.isMuted ? .red : (isBoosted ? .orange : .primary))
+
+                Button(gainModel.isMuted ? "Unmute" : "Mute") {
+                    gainModel.toggleMute()
+                }
+                .controlSize(.small)
+                .tint(gainModel.isMuted ? .red : nil)
+                .help(gainModel.isMuted
+                    ? "Restore input signal into Helix"
+                    : "Click-free input mute (keeps Helix tails ringing out)")
+
+                Button("0 dB") {
+                    gainModel.reset()
+                }
+                .controlSize(.small)
+                .disabled(InputGain.isUnity(gainModel.gainDB))
+                .help("Reset input gain to unity (⇧⌥⌘0)")
+            }
+
+            if showFeedbackGuard {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                    Text("Feedback risk while boosted on built-in mic")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.orange)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button("0 dB") {
+                        gainModel.reset()
+                    }
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.12))
+                .cornerRadius(6)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+                )
+            }
+
+            VStack(spacing: 4) {
+                ResettableGainSlider(
+                    value: sliderBinding,
+                    accessibilityLabel: "Input Gain",
+                    accessibilityValue: InputGain.formattedDB(gainModel.gainDB),
+                    onReset: { gainModel.reset() },
+                    onCommit: { gainModel.persistCurrentGain() }
+                )
+                .frame(height: 20)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Text("-24 dB")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("0 dB")
+                            .position(x: geo.size.width * InputGain.unitySliderPosition, y: 6)
+                        Text("+24 dB")
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                }
+                .frame(height: 12)
+            }
+
+            // Auto-Calibration row
+            HStack(spacing: 8) {
+                if case .listening(let secondsRemaining) = gainModel.calibrationState {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Listening \(secondsRemaining)s…")
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.accentColor)
+                    }
+                    Spacer()
+                    Button("Cancel") {
+                        gainModel.cancelCalibration()
+                    }
+                    .controlSize(.small)
+                } else {
+                    Button("Auto") {
+                        gainModel.beginCalibration()
+                    }
+                    .controlSize(.small)
+                    .disabled(!isEngineRunning)
+                    .help(isEngineRunning
+                        ? "Strum hard for 3 s to set raw peak to -12 dBFS (works while muted)"
+                        : "Start the audio engine to auto-calibrate input gain")
+
+                    Text("Target: -12 dBFS peak")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                }
+            }
+
+            switch gainModel.calibrationState {
+            case .succeeded(let message):
+                calibrationNoticeBanner(message: message, color: .green)
+            case .failed(let message):
+                calibrationNoticeBanner(message: message, color: .orange)
+            case .idle, .listening:
+                EmptyView()
+            }
+
+            // Compact 3-slot Guitar Presets
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    ForEach(gainModel.slots) { slot in
+                        guitarSlotPill(slot)
+                    }
+                }
+
+                if let editingID = renamingSlotID {
+                    HStack(spacing: 6) {
+                        TextField("Slot name", text: $renameDraft, onCommit: {
+                            gainModel.renameSlot(editingID, to: renameDraft)
+                            renamingSlotID = nil
+                        })
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .font(.caption)
+
+                        Button("Save") {
+                            gainModel.renameSlot(editingID, to: renameDraft)
+                            renamingSlotID = nil
+                        }
+                        .controlSize(.small)
+
+                        Button("Cancel") {
+                            renamingSlotID = nil
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            Divider()
+
+            InputLevelMeterRow(
+                model: meterModel,
+                isEngineRunning: isEngineRunning,
+                isMuted: gainModel.isMuted,
+                isBoosted: isBoosted
+            )
+
+            Text("⇧⌥⌘↑ / ⇧⌥⌘↓ adjust 1 dB · ⌥-click or ⇧⌥⌘0 resets")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(14)
+        .frame(width: 288)
+    }
+
+    private func calibrationNoticeBanner(message: String, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Text(message)
+                .font(.caption2.weight(.medium))
+                .foregroundColor(color)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button {
+                gainModel.dismissCalibrationNotice()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss calibration notice")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(color.opacity(0.12))
+        .cornerRadius(6)
+    }
+
+    private func guitarSlotPill(_ slot: GuitarInputSlot) -> some View {
+        let isSaved = slot.gainDB != nil
+        let isActive = isSaved && gainModel.activeSlotID == slot.id
+
+        return Button {
+            if isSaved {
+                gainModel.applySlot(slot.id)
+            } else {
+                gainModel.saveCurrentGain(toSlot: slot.id)
+            }
+        } label: {
+            VStack(spacing: 1) {
+                Text(slot.name)
+                    .font(.system(size: 10, weight: isActive ? .semibold : .medium))
+                    .lineLimit(1)
+                Text(slot.gainDB.map { InputGain.compactBadge($0) ?? "0 dB" } ?? "Save")
+                    .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+                    .foregroundColor(isActive ? .accentColor : .secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .padding(.horizontal, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isActive ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isActive ? Color.accentColor.opacity(0.55) : Color.primary.opacity(isSaved ? 0.14 : 0.08),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .help(isSaved
+            ? "Apply \(slot.name) (\(InputGain.formattedDB(slot.gainDB!))). Right-click to overwrite, rename, or clear."
+            : "Save current gain (\(InputGain.formattedDB(gainModel.gainDB))) to \(slot.name).")
+        .contextMenu {
+            Button("Save Current (\(InputGain.formattedDB(gainModel.gainDB)))") {
+                gainModel.saveCurrentGain(toSlot: slot.id)
+            }
+            Button("Rename…") {
+                renameDraft = slot.name
+                renamingSlotID = slot.id
+            }
+            if isSaved {
+                Divider()
+                Button("Clear Slot") {
+                    gainModel.clearSlot(slot.id)
+                }
+            }
+        }
+    }
+}
+
 /// Title-bar button that opens the post-Helix Output Gain popover. Observes `OutputGainModel`
 /// directly so dragging the slider does not re-render `ContentView` or the hosted plugin editor.
 struct OutputVolumeButton: View {
@@ -170,22 +550,32 @@ struct OutputVolumeButton: View {
         Button {
             isPopoverPresented.toggle()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: iconName)
                     .font(.system(size: 13, weight: .regular))
                 if isMuted {
                     Text("Muted")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                 } else if let badge = badgeText {
                     Text(badge)
-                        .font(.system(size: 11, weight: isBoosted ? .semibold : .medium, design: .monospaced))
+                        .font(.system(size: 10.5, weight: isBoosted ? .semibold : .medium, design: .monospaced))
                 }
             }
             .foregroundColor(foregroundColor)
         }
         .buttonStyle(FlatToolbarButtonStyle(isHighlighted: isHovering,
                                             isSelected: isPopoverPresented,
-                                            width: (!isMuted && badgeText == nil) ? 30 : nil))
+                                            width: (!isMuted && badgeText == nil) ? 30 : nil,
+                                            horizontalPadding: 7))
+        .contextMenu {
+            Button(isMuted ? "Unmute Output" : "Mute Output") {
+                gainModel.toggleMute()
+            }
+            Button("Reset Output Gain (0 dB)") {
+                gainModel.reset()
+            }
+            .disabled(OutputGain.isUnity(gainModel.gainDB))
+        }
         .modifier(TitleBarHoverTooltip(
             title: "Output Gain (\(OutputGain.formattedDB(gainModel.gainDB)))",
             shortcut: ["⌥", "⌘", "↑↓"],
@@ -251,13 +641,14 @@ private struct OutputVolumePopover: View {
             }
 
             VStack(spacing: 4) {
-                Slider(value: sliderBinding, in: 0...1) { editing in
-                    if !editing {
-                        gainModel.persistCurrentGain()
-                    }
-                }
-                .accessibilityLabel("Output Gain")
-                .accessibilityValue(OutputGain.formattedDB(gainModel.gainDB))
+                ResettableGainSlider(
+                    value: sliderBinding,
+                    accessibilityLabel: "Output Gain",
+                    accessibilityValue: OutputGain.formattedDB(gainModel.gainDB),
+                    onReset: { gainModel.reset() },
+                    onCommit: { gainModel.persistCurrentGain() }
+                )
+                .frame(height: 20)
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
@@ -282,12 +673,78 @@ private struct OutputVolumePopover: View {
                 isBoosted: isBoosted
             )
 
-            Text("⌥⌘↑ / ⌥⌘↓ adjust 1 dB · ⌥⌘0 resets")
+            Text("⌥⌘↑ / ⌥⌘↓ adjust 1 dB · ⌥-click or ⌥⌘0 resets")
                 .font(.caption2)
                 .foregroundColor(.secondary)
         }
         .padding(14)
         .frame(width: 268)
+    }
+}
+
+/// AppKit-backed slider supporting pro-audio Option-click and double-click reset to `0.0 dB`.
+private struct ResettableGainSlider: NSViewRepresentable {
+    @Binding var value: Double
+    let accessibilityLabel: String
+    let accessibilityValue: String
+    let onReset: () -> Void
+    let onCommit: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> ResettableNSSlider {
+        let slider = ResettableNSSlider(value: value, minValue: 0.0, maxValue: 1.0, target: context.coordinator, action: #selector(Coordinator.valueChanged(_:)))
+        slider.isContinuous = true
+        slider.controlSize = .regular
+        slider.onReset = {
+            context.coordinator.parent.onReset()
+        }
+        slider.setAccessibilityLabel(accessibilityLabel)
+        slider.setAccessibilityValue(accessibilityValue)
+        return slider
+    }
+
+    func updateNSView(_ slider: ResettableNSSlider, context: Context) {
+        context.coordinator.parent = self
+        slider.onReset = {
+            context.coordinator.parent.onReset()
+        }
+        if abs(slider.doubleValue - value) > 1e-6 {
+            slider.doubleValue = value
+        }
+        slider.setAccessibilityLabel(accessibilityLabel)
+        slider.setAccessibilityValue(accessibilityValue)
+    }
+
+    @MainActor
+    final class ResettableNSSlider: NSSlider {
+        var onReset: (() -> Void)?
+
+        override func mouseDown(with event: NSEvent) {
+            if event.modifierFlags.contains(.option) || event.clickCount == 2 {
+                onReset?()
+                return
+            }
+            super.mouseDown(with: event)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var parent: ResettableGainSlider
+
+        init(_ parent: ResettableGainSlider) {
+            self.parent = parent
+        }
+
+        @objc func valueChanged(_ sender: NSSlider) {
+            parent.value = sender.doubleValue
+            if NSApp.currentEvent?.type == .leftMouseUp {
+                parent.onCommit()
+            }
+        }
     }
 }
 
@@ -417,6 +874,8 @@ struct FlatToolbarButtonStyle: ButtonStyle {
     var isSelected = false
     /// Fixed width for icon buttons; `nil` sizes the button to its label plus padding.
     var width: CGFloat? = 30
+    /// Horizontal padding applied when `width` is `nil`.
+    var horizontalPadding: CGFloat = 10
 
     func makeBody(configuration: Configuration) -> some View {
         let opacity: Double
@@ -428,7 +887,7 @@ struct FlatToolbarButtonStyle: ButtonStyle {
             opacity = isHighlighted ? 0.08 : 0
         }
         return configuration.label
-            .padding(.horizontal, width == nil ? 10 : 0)
+            .padding(.horizontal, width == nil ? horizontalPadding : 0)
             .frame(width: width, height: 24)
             .contentShape(Rectangle())
             .background(

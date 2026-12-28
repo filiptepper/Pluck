@@ -30,6 +30,7 @@ pbxproj_content = """// !$*UTF8*$!
 		0000003b /* MIDIControlMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000003c /* MIDIControlMapping.swift */; };
 		0000003d /* MIDIPanelController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0000003e /* MIDIPanelController.swift */; };
 		00000031 /* OutputGain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000032 /* OutputGain.swift */; };
+		00000042 /* InputGain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000043 /* InputGain.swift */; };
 		00000033 /* InputChannelSelect.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000034 /* InputChannelSelect.swift */; };
 		00000035 /* StartupSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000036 /* StartupSettings.swift */; };
 		00000037 /* DonationPromptController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000038 /* DonationPromptController.swift */; };
@@ -70,6 +71,7 @@ pbxproj_content = """// !$*UTF8*$!
 		0000003c /* MIDIControlMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIControlMapping.swift; sourceTree = "<group>"; };
 		0000003e /* MIDIPanelController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MIDIPanelController.swift; sourceTree = "<group>"; };
 		00000032 /* OutputGain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputGain.swift; sourceTree = "<group>"; };
+		00000043 /* InputGain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputGain.swift; sourceTree = "<group>"; };
 		00000034 /* InputChannelSelect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputChannelSelect.swift; sourceTree = "<group>"; };
 		00000036 /* StartupSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartupSettings.swift; sourceTree = "<group>"; };
 		00000038 /* DonationPromptController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DonationPromptController.swift; sourceTree = "<group>"; };
@@ -145,6 +147,7 @@ pbxproj_content = """// !$*UTF8*$!
 				0000003c /* MIDIControlMapping.swift */,
 				0000003e /* MIDIPanelController.swift */,
 				00000032 /* OutputGain.swift */,
+				00000043 /* InputGain.swift */,
 				00000034 /* InputChannelSelect.swift */,
 				00000036 /* StartupSettings.swift */,
 				00000038 /* DonationPromptController.swift */,
@@ -270,6 +273,7 @@ pbxproj_content = """// !$*UTF8*$!
 				0000003b /* MIDIControlMapping.swift in Sources */,
 				0000003d /* MIDIPanelController.swift in Sources */,
 				00000031 /* OutputGain.swift in Sources */,
+				00000042 /* InputGain.swift in Sources */,
 				00000033 /* InputChannelSelect.swift in Sources */,
 				00000035 /* StartupSettings.swift in Sources */,
 				00000037 /* DonationPromptController.swift in Sources */,

@@ -12,6 +12,7 @@ import Accelerate
 final class AudioInputCapturer {
     private var unit: AudioUnit?
     private let ringBuffer: AudioRingBuffer
+    private let recordMetrics: Bool
 
     private var bufferList: AudioBufferList
     private let sampleBuffer: UnsafeMutablePointer<Float>
@@ -28,9 +29,11 @@ final class AudioInputCapturer {
         captureSampleRate: Float64,
         targetSampleRate: Float64,
         bufferSize: UInt32,
-        ringBuffer: AudioRingBuffer
+        ringBuffer: AudioRingBuffer,
+        recordMetrics: Bool = true
     ) throws {
         self.ringBuffer = ringBuffer
+        self.recordMetrics = recordMetrics
 
         self.sampleBuffer = UnsafeMutablePointer<Float>.allocate(capacity: Int(maxFrames))
         self.sampleBuffer.initialize(repeating: 0.0, count: Int(maxFrames))
@@ -248,11 +251,13 @@ final class AudioInputCapturer {
             ringBuffer.write(from: sampleBuffer, count: Int(inNumberFrames))
         }
 
-        var rms: Float = 0.0
-        var peak: Float = 0.0
-        vDSP_rmsqv(sampleBuffer, 1, &rms, vDSP_Length(inNumberFrames))
-        vDSP_maxmgv(sampleBuffer, 1, &peak, vDSP_Length(inNumberFrames))
-        ringBuffer.recordInputMetrics(rms: rms, peak: peak)
+        if recordMetrics {
+            var rms: Float = 0.0
+            var peak: Float = 0.0
+            vDSP_rmsqv(sampleBuffer, 1, &rms, vDSP_Length(inNumberFrames))
+            vDSP_maxmgv(sampleBuffer, 1, &peak, vDSP_Length(inNumberFrames))
+            ringBuffer.recordInputMetrics(rms: rms, peak: peak)
+        }
 
         return noErr
     }

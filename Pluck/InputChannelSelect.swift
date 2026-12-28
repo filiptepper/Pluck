@@ -133,11 +133,13 @@ private final class InputChannelSelectDSPState: @unchecked Sendable {
             if src != dst {
                 dst.update(from: src, count: count)
             }
-            var rms: Float = 0.0
-            var peak: Float = 0.0
-            vDSP_rmsqv(dst, 1, &rms, vDSP_Length(count))
-            vDSP_maxmgv(dst, 1, &peak, vDSP_Length(count))
-            ringBufferRef?.takeUnretainedValue().recordInputMetrics(rms: rms, peak: peak)
+            if let rbRef = ringBufferRef {
+                var rms: Float = 0.0
+                var peak: Float = 0.0
+                vDSP_rmsqv(dst, 1, &rms, vDSP_Length(count))
+                vDSP_maxmgv(dst, 1, &peak, vDSP_Length(count))
+                rbRef.takeUnretainedValue().recordInputMetrics(rms: rms, peak: peak)
+            }
         } else {
             vDSP_vclr(dst, 1, vDSP_Length(count))
             ringBufferRef?.takeUnretainedValue().recordInputMetrics(rms: 0.0, peak: 0.0)
@@ -172,7 +174,7 @@ final class InputChannelSelectAudioUnit: AUAudioUnit, @unchecked Sendable {
         inputFormat: AVAudioFormat,
         monoFormat: AVAudioFormat,
         inputChannel: Int,
-        ringBuffer: AudioRingBuffer
+        ringBuffer: AudioRingBuffer?
     ) throws -> (node: AVAudioUnitEffect, unit: InputChannelSelectAudioUnit) {
         _ = registered
         let node = AVAudioUnitEffect(audioComponentDescription: componentDescription)
@@ -233,7 +235,7 @@ final class InputChannelSelectAudioUnit: AUAudioUnit, @unchecked Sendable {
         inputFormat: AVAudioFormat,
         monoFormat: AVAudioFormat,
         inputChannel: Int,
-        ringBuffer: AudioRingBuffer
+        ringBuffer: AudioRingBuffer?
     ) throws {
         try inputBus.setFormat(inputFormat)
         try outputBus.setFormat(monoFormat)

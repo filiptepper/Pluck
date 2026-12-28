@@ -14,6 +14,7 @@ final class AudioRingBuffer: @unchecked Sendable {
     private let rPtr: UnsafeMutablePointer<PluckAtomicInt64>
     private let inputRMSBits: UnsafeMutablePointer<PluckAtomicUInt32>
     private let inputPeakBits: UnsafeMutablePointer<PluckAtomicUInt32>
+    private let rawInputPeakBits: UnsafeMutablePointer<PluckAtomicUInt32>
     private let outputRMSBits: UnsafeMutablePointer<PluckAtomicUInt32>
     private let outputPeakBits: UnsafeMutablePointer<PluckAtomicUInt32>
     private let activeBufferSize: UnsafeMutablePointer<PluckAtomicUInt32>
@@ -37,11 +38,13 @@ final class AudioRingBuffer: @unchecked Sendable {
 
         self.inputRMSBits = UnsafeMutablePointer<PluckAtomicUInt32>.allocate(capacity: 1)
         self.inputPeakBits = UnsafeMutablePointer<PluckAtomicUInt32>.allocate(capacity: 1)
+        self.rawInputPeakBits = UnsafeMutablePointer<PluckAtomicUInt32>.allocate(capacity: 1)
         self.outputRMSBits = UnsafeMutablePointer<PluckAtomicUInt32>.allocate(capacity: 1)
         self.outputPeakBits = UnsafeMutablePointer<PluckAtomicUInt32>.allocate(capacity: 1)
         self.activeBufferSize = UnsafeMutablePointer<PluckAtomicUInt32>.allocate(capacity: 1)
         pluck_atomic_u32_init(self.inputRMSBits, 0)
         pluck_atomic_u32_init(self.inputPeakBits, 0)
+        pluck_atomic_u32_init(self.rawInputPeakBits, 0)
         pluck_atomic_u32_init(self.outputRMSBits, 0)
         pluck_atomic_u32_init(self.outputPeakBits, 0)
         pluck_atomic_u32_init(self.activeBufferSize, max(32, initialBufferSize))
@@ -53,6 +56,7 @@ final class AudioRingBuffer: @unchecked Sendable {
         rPtr.deallocate()
         inputRMSBits.deallocate()
         inputPeakBits.deallocate()
+        rawInputPeakBits.deallocate()
         outputRMSBits.deallocate()
         outputPeakBits.deallocate()
         activeBufferSize.deallocate()
@@ -67,6 +71,7 @@ final class AudioRingBuffer: @unchecked Sendable {
         pluck_atomic_i64_store_release(wPtr, Int64(clampedPrefill))
         pluck_atomic_u32_store_relaxed(inputRMSBits, 0)
         pluck_atomic_u32_store_relaxed(inputPeakBits, 0)
+        pluck_atomic_u32_store_relaxed(rawInputPeakBits, 0)
         pluck_atomic_u32_store_relaxed(outputRMSBits, 0)
         pluck_atomic_u32_store_relaxed(outputPeakBits, 0)
     }
@@ -86,12 +91,17 @@ final class AudioRingBuffer: @unchecked Sendable {
         return max(512, Int(bufferSize) * 2)
     }
 
-    /// Records input RMS and peak amplitude atomically from the real-time input thread (zero ARC).
-    func recordInputMetrics(rms: Float, peak: Float) {
+    /// Records input RMS, post-gain peak, and optional pre-gain raw peak atomically from the real-time thread (zero ARC).
+    func recordInputMetrics(rms: Float, peak: Float, rawPeak: Float? = nil) {
         pluck_atomic_u32_store_relaxed(inputRMSBits, rms.bitPattern)
         let prevPeak = Float(bitPattern: pluck_atomic_u32_load_relaxed(inputPeakBits))
         if peak > prevPeak {
             pluck_atomic_u32_store_relaxed(inputPeakBits, peak.bitPattern)
+        }
+        let raw = rawPeak ?? peak
+        let prevRaw = Float(bitPattern: pluck_atomic_u32_load_relaxed(rawInputPeakBits))
+        if raw > prevRaw {
+            pluck_atomic_u32_store_relaxed(rawInputPeakBits, raw.bitPattern)
         }
     }
 
@@ -100,6 +110,14 @@ final class AudioRingBuffer: @unchecked Sendable {
         let rms = Float(bitPattern: pluck_atomic_u32_load_relaxed(inputRMSBits))
         let peak = Float(bitPattern: pluck_atomic_u32_exchange_relaxed(inputPeakBits, 0))
         return (rms, peak)
+    }
+
+    /// Reads the latest input RMS and atomically resets both post-gain and raw pre-gain held peaks.
+    func consumeInputMetricsWithRawPeak() -> (rms: Float, peak: Float, rawPeak: Float) {
+        let rms = Float(bitPattern: pluck_atomic_u32_load_relaxed(inputRMSBits))
+        let peak = Float(bitPattern: pluck_atomic_u32_exchange_relaxed(inputPeakBits, 0))
+        let rawPeak = Float(bitPattern: pluck_atomic_u32_exchange_relaxed(rawInputPeakBits, 0))
+        return (rms, peak, rawPeak)
     }
 
     /// Records output RMS and peak amplitude atomically from the mixer tap thread.

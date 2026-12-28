@@ -230,7 +230,7 @@ protocol AudioBackendControlling: AnyObject, Sendable {
     var isEngineRunning: Bool { get }
     func isComponentAvailable(_ desc: AudioComponentDescription) -> Bool
     func instantiateAudioUnit(_ desc: AudioComponentDescription, completion: @escaping @Sendable (AVAudioUnit?, Error?) -> Void)
-    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, outputGainDB: Float)
+    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, inputGainDB: Float, inputMuted: Bool, outputGainDB: Float)
     func configureAndStart(
         audioUnit: AVAudioUnit?,
         inputDeviceID: AudioDeviceID,
@@ -243,10 +243,13 @@ protocol AudioBackendControlling: AnyObject, Sendable {
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
         dspLoadMetrics: DSPLoadMetrics,
+        inputGainDB: Float,
+        inputMuted: Bool,
         outputGainDB: Float,
         preferDirectMode: Bool,
         shouldStart: Bool
     ) throws -> AudioTransportMode
+    func setInputGain(gainDB: Float, isMuted: Bool)
     func setOutputGainDB(_ gainDB: Float)
     func stopAll()
     func midiScheduleBlock(for audioUnit: AVAudioUnit?) -> AUScheduleMIDIEventBlock?
@@ -266,6 +269,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
     private var sourceNode: AVAudioSourceNode?
     private var inputSelectNode: AVAudioUnitEffect?
     private var inputSelectUnit: InputChannelSelectAudioUnit?
+    private var inputGainNode: AVAudioUnitEffect?
+    private var inputGainUnit: InputGainAudioUnit?
     private var gainNode: AVAudioUnitEffect?
     private var gainUnit: RampedGainAudioUnit?
     private var inputCapturer: AudioInputCapturer?
@@ -298,7 +303,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         AVAudioUnit.instantiate(with: desc, options: [], completionHandler: completion)
     }
 
-    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, outputGainDB: Float) {
+    func preparePassively(audioUnit: AVAudioUnit, ringBuffer: AudioRingBuffer, inputGainDB: Float, inputMuted: Bool, outputGainDB: Float) {
         stopAll()
         let newEngine = AVAudioEngine()
         self.engine = newEngine
@@ -329,7 +334,15 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         self.sourceNode = srcNode
         newEngine.attach(srcNode)
 
-        newEngine.connect(srcNode, to: audioUnit, fromBus: 0, toBus: 0, format: monoFormat)
+        if let inGain = InputGainAudioUnit.makeNode(initialGainDB: inputGainDB, isMuted: inputMuted, ringBuffer: nil) {
+            self.inputGainNode = inGain.node
+            self.inputGainUnit = inGain.unit
+            newEngine.attach(inGain.node)
+            newEngine.connect(srcNode, to: inGain.node, fromBus: 0, toBus: 0, format: monoFormat)
+            newEngine.connect(inGain.node, to: audioUnit, fromBus: 0, toBus: 0, format: monoFormat)
+        } else {
+            newEngine.connect(srcNode, to: audioUnit, fromBus: 0, toBus: 0, format: monoFormat)
+        }
         if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB) {
             self.gainNode = gain.node
             self.gainUnit = gain.unit
@@ -355,6 +368,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
         dspLoadMetrics: DSPLoadMetrics,
+        inputGainDB: Float,
+        inputMuted: Bool,
         outputGainDB: Float,
         preferDirectMode: Bool,
         shouldStart: Bool
@@ -377,6 +392,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
                     bufferSize: bufferSize,
                     ringBuffer: ringBuffer,
                     dspLoadMetrics: dspLoadMetrics,
+                    inputGainDB: inputGainDB,
+                    inputMuted: inputMuted,
                     outputGainDB: outputGainDB,
                     shouldStart: shouldStart
                 )
@@ -399,6 +416,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
                     bufferSize: bufferSize,
                     ringBuffer: ringBuffer,
                     dspLoadMetrics: dspLoadMetrics,
+                    inputGainDB: inputGainDB,
+                    inputMuted: inputMuted,
                     outputGainDB: outputGainDB,
                     shouldStart: shouldStart
                 )
@@ -418,6 +437,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             bufferSize: bufferSize,
             ringBuffer: ringBuffer,
             dspLoadMetrics: dspLoadMetrics,
+            inputGainDB: inputGainDB,
+            inputMuted: inputMuted,
             outputGainDB: outputGainDB,
             shouldStart: shouldStart
         )
@@ -435,6 +456,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
         dspLoadMetrics: DSPLoadMetrics,
+        inputGainDB: Float,
+        inputMuted: Bool,
         outputGainDB: Float,
         shouldStart: Bool
     ) throws {
@@ -536,11 +559,19 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             throw NSError(domain: "LiveAudioBackend", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to create PCM audio formats."])
         }
 
+        let inGain = InputGainAudioUnit.makeNode(
+            initialGainDB: inputGainDB,
+            isMuted: inputMuted,
+            ringBuffer: ringBuffer
+        )
+        self.inputGainNode = inGain?.node
+        self.inputGainUnit = inGain?.unit
+
         let selectPair = try InputChannelSelectAudioUnit.makeNode(
             inputFormat: hwInputFormat,
             monoFormat: monoFormat,
             inputChannel: inputChannel,
-            ringBuffer: ringBuffer
+            ringBuffer: inGain == nil ? ringBuffer : nil
         )
         self.inputSelectNode = selectPair.node
         self.inputSelectUnit = selectPair.unit
@@ -549,12 +580,20 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             oldEngine.detach(au)
         }
         newEngine.attach(selectPair.node)
+        if let inGain {
+            newEngine.attach(inGain.node)
+        }
         if au.engine !== newEngine {
             newEngine.attach(au)
         }
 
         newEngine.connect(inputNode, to: selectPair.node, fromBus: 0, toBus: 0, format: hwInputFormat)
-        newEngine.connect(selectPair.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        if let inGain {
+            newEngine.connect(selectPair.node, to: inGain.node, fromBus: 0, toBus: 0, format: monoFormat)
+            newEngine.connect(inGain.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        } else {
+            newEngine.connect(selectPair.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        }
         if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB, dspLoadMetrics: dspLoadMetrics) {
             self.gainNode = gain.node
             self.gainUnit = gain.unit
@@ -603,6 +642,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         bufferSize: UInt32,
         ringBuffer: AudioRingBuffer,
         dspLoadMetrics: DSPLoadMetrics,
+        inputGainDB: Float,
+        inputMuted: Bool,
         outputGainDB: Float,
         shouldStart: Bool
     ) throws {
@@ -641,13 +682,22 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
             }
         }
 
+        let inGain = InputGainAudioUnit.makeNode(
+            initialGainDB: inputGainDB,
+            isMuted: inputMuted,
+            ringBuffer: ringBuffer
+        )
+        self.inputGainNode = inGain?.node
+        self.inputGainUnit = inGain?.unit
+
         let capturer = try AudioInputCapturer(
             deviceID: inputDeviceID,
             inputChannel: inputChannel,
             captureSampleRate: captureSampleRate,
             targetSampleRate: targetSampleRate,
             bufferSize: bufferSize,
-            ringBuffer: ringBuffer
+            ringBuffer: ringBuffer,
+            recordMetrics: inGain == nil
         )
         self.inputCapturer = capturer
 
@@ -686,7 +736,13 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         self.sourceNode = srcNode
         newEngine.attach(srcNode)
 
-        newEngine.connect(srcNode, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        if let inGain {
+            newEngine.attach(inGain.node)
+            newEngine.connect(srcNode, to: inGain.node, fromBus: 0, toBus: 0, format: monoFormat)
+            newEngine.connect(inGain.node, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        } else {
+            newEngine.connect(srcNode, to: au, fromBus: 0, toBus: 0, format: monoFormat)
+        }
         if let gain = RampedGainAudioUnit.makeNode(initialGainDB: outputGainDB, dspLoadMetrics: dspLoadMetrics) {
             self.gainNode = gain.node
             self.gainUnit = gain.unit
@@ -728,6 +784,11 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         }
     }
 
+    func setInputGain(gainDB: Float, isMuted: Bool) {
+        guard let inputGainUnit else { return }
+        inputGainUnit.setGain(db: gainDB, isMuted: isMuted)
+    }
+
     func setOutputGainDB(_ gainDB: Float) {
         // Never touch `engine.mainMixerNode` when no audio graph is built; doing so on an empty
         // AVAudioEngine would implicitly initialize a mixer and bind to the output hardware.
@@ -738,7 +799,7 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
     func stopAll() {
         inputCapturer?.stop()
         inputCapturer = nil
-        if gainNode != nil || sourceNode != nil || inputSelectNode != nil {
+        if gainNode != nil || inputGainNode != nil || sourceNode != nil || inputSelectNode != nil {
             engine.mainMixerNode.removeTap(onBus: 0)
         }
         engine.stop()
@@ -746,6 +807,8 @@ final class LiveAudioBackend: AudioBackendControlling, @unchecked Sendable {
         sourceNode = nil
         inputSelectNode = nil
         inputSelectUnit = nil
+        inputGainNode = nil
+        inputGainUnit = nil
         gainNode = nil
         gainUnit = nil
     }
@@ -799,6 +862,8 @@ private final class AudioQueueWorker: @unchecked Sendable {
     private var privateAggregateID: AudioDeviceID? = nil
     private var activeUnit: AVAudioUnit? = nil
     private var activePlugin: SupportedPlugin? = nil
+    private var currentInputGainDB: Float = InputGain.unityDB
+    private var currentInputMuted: Bool = false
     private var currentOutputGainDB: Float = OutputGain.unityDB
     private weak var owner: AudioEngineManager?
 
@@ -809,6 +874,8 @@ private final class AudioQueueWorker: @unchecked Sendable {
         ringBuffer: AudioRingBuffer,
         dspLoadMetrics: DSPLoadMetrics,
         midiManager: MIDIManager,
+        initialInputGainDB: Float,
+        initialInputMuted: Bool,
         initialOutputGainDB: Float
     ) {
         self.owner = owner
@@ -817,6 +884,8 @@ private final class AudioQueueWorker: @unchecked Sendable {
         self.ringBuffer = ringBuffer
         self.dspLoadMetrics = dspLoadMetrics
         self.midiManager = midiManager
+        self.currentInputGainDB = initialInputGainDB
+        self.currentInputMuted = initialInputMuted
         self.currentOutputGainDB = initialOutputGainDB
     }
 
@@ -831,6 +900,15 @@ private final class AudioQueueWorker: @unchecked Sendable {
             self.hardware.destroyAllOrphanedAggregateDevices()
             self.pluginLoadGeneration = loadGeneration
             self.loadPluginIfNeeded(plugin, generation: loadGeneration, stoppedFromLive: false) { _ in }
+        }
+    }
+
+    func setInputGain(gainDB: Float, isMuted: Bool) {
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.currentInputGainDB = gainDB
+            self.currentInputMuted = isMuted
+            self.backend.setInputGain(gainDB: gainDB, isMuted: isMuted)
         }
     }
 
@@ -969,7 +1047,13 @@ private final class AudioQueueWorker: @unchecked Sendable {
 
                 self.activeUnit = au
                 self.activePlugin = plugin
-                self.backend.preparePassively(audioUnit: au, ringBuffer: self.ringBuffer, outputGainDB: self.currentOutputGainDB)
+                self.backend.preparePassively(
+                    audioUnit: au,
+                    ringBuffer: self.ringBuffer,
+                    inputGainDB: self.currentInputGainDB,
+                    inputMuted: self.currentInputMuted,
+                    outputGainDB: self.currentOutputGainDB
+                )
                 let owner = self.owner
                 let unit = UncheckedSendable(value: au)
                 Task { @MainActor in
@@ -1066,6 +1150,8 @@ private final class AudioQueueWorker: @unchecked Sendable {
                 bufferSize: snapshot.bufferSize,
                 ringBuffer: ringBuffer,
                 dspLoadMetrics: dspLoadMetrics,
+                inputGainDB: self.currentInputGainDB,
+                inputMuted: self.currentInputMuted,
                 outputGainDB: self.currentOutputGainDB,
                 preferDirectMode: preferDirectMode,
                 shouldStart: true
@@ -1160,6 +1246,7 @@ final class NotificationObserverToken: @unchecked Sendable {
 public final class AudioEngineManager: ObservableObject {
     public let meterModel = AudioMeterModel()
     public let cpuMeterModel = CPUMeterModel()
+    public let inputGainModel: InputGainModel
     public let outputGainModel: OutputGainModel
     public let midiManager: MIDIManager
 
@@ -1296,6 +1383,8 @@ public final class AudioEngineManager: ObservableObject {
             ringBuffer: ringBuffer,
             dspLoadMetrics: dspLoadMetrics,
             midiManager: midiManager,
+            initialInputGainDB: inputGainModel.gainDB,
+            initialInputMuted: inputGainModel.isMuted,
             initialOutputGainDB: outputGainModel.gainDB
         )
     }()
@@ -1358,6 +1447,7 @@ public final class AudioEngineManager: ObservableObject {
         self.hardware = hardware
         self.backendInstance = backend ?? LiveAudioBackend()
         self.microphonePermission = microphonePermission
+        self.inputGainModel = InputGainModel(userDefaults: userDefaults)
         self.outputGainModel = OutputGainModel(userDefaults: userDefaults)
         self.midiManager = MIDIManager(hardware: midiHardware, userDefaults: userDefaults)
         self.userDefaults = userDefaults
@@ -1422,6 +1512,9 @@ public final class AudioEngineManager: ObservableObject {
         }
 
         self.isInitialized = true
+        self.inputGainModel.onEffectiveGainChanged = { [weak self] gainDB, isMuted in
+            self?.worker.setInputGain(gainDB: gainDB, isMuted: isMuted)
+        }
         self.outputGainModel.onGainChanged = { [weak self] gainDB in
             self?.worker.setOutputGainDB(gainDB)
         }
@@ -1733,6 +1826,7 @@ public final class AudioEngineManager: ObservableObject {
         cancelPendingReconnect(restoreState: true)
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
+        inputGainModel.cancelCalibration()
         savePluginState()
 
         latestPublishedVersion += 1
@@ -1759,6 +1853,8 @@ public final class AudioEngineManager: ObservableObject {
         pendingReconnectStartWorkItem = nil
         pendingReconfigWorkItem?.cancel()
         pendingReconfigWorkItem = nil
+        inputGainModel.cancelCalibration()
+        inputGainModel.persistCurrentGain()
         outputGainModel.persistCurrentGain()
         savePluginState()
         stopMeterTimer()
@@ -1795,6 +1891,7 @@ public final class AudioEngineManager: ObservableObject {
         - Audio Path: \(activeTransportMode?.diagnosticsText ?? "Inactive")
         - Est. Round-Trip Latency: \(latencyText) (Plugin: \(pluginLatencyText))\(activeSampleRate.map { String(format: "\n        - Active Sample Rate: %d Hz", Int($0.rounded())) } ?? "")
         - Audio DSP Load: \(cpuMeterModel.diagnosticsSummary)
+        - Input Gain: \(InputGain.formattedDB(inputGainModel.gainDB))\(inputGainModel.isMuted ? " (Muted)" : "")
         - Output Gain: \(OutputGain.formattedDB(outputGainModel.gainDB))
         - Bypassed: \(isBypassed)
         - Startup: Full Screen=\(userDefaults.bool(forKey: StartupPreferenceKeys.openInFullScreen)), Auto-Start Engine=\(userDefaults.bool(forKey: StartupPreferenceKeys.autoStartEngine)), Auto-Reconnect Audio=\(StartupPreferenceKeys.isAutoReconnectEnabled(in: userDefaults))
@@ -2359,9 +2456,18 @@ public final class AudioEngineManager: ObservableObject {
             }
             Task { @MainActor in
                 guard let self = self, self.isRunning else { return }
-                let (inRMS, inPeak) = self.ringBuffer.consumeInputMetrics()
+                let (inRMS, inPeak, rawInPeak) = self.ringBuffer.consumeInputMetricsWithRawPeak()
                 let (outRMS, outPeak) = self.ringBuffer.consumeOutputMetrics()
-                self.meterModel.update(inputRMS: inRMS, inputPeak: inPeak, outputRMS: outRMS, outputPeak: outPeak)
+                self.meterModel.update(
+                    inputRMS: inRMS,
+                    inputPeak: inPeak,
+                    rawInputPeak: rawInPeak,
+                    outputRMS: outRMS,
+                    outputPeak: outPeak
+                )
+                if self.inputGainModel.isCalibrating {
+                    self.inputGainModel.recordCalibrationSample(rawPeak: rawInPeak)
+                }
                 let dspSnapshot = self.dspLoadMetrics.consumeSnapshot()
                 self.cpuMeterModel.update(with: dspSnapshot)
             }
@@ -2371,6 +2477,7 @@ public final class AudioEngineManager: ObservableObject {
     private func stopMeterTimer() {
         meterTimer?.invalidate()
         meterTimer = nil
+        inputGainModel.cancelCalibration()
         meterModel.reset()
         cpuMeterModel.reset()
     }

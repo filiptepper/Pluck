@@ -3,6 +3,7 @@ import Foundation
 /// Actions on Pluck itself that can be mapped to incoming MIDI messages via MIDI Learn.
 public enum PluckMIDIAction: String, CaseIterable, Identifiable, Codable, Sendable {
     case mute
+    case inputMute
     case fullScreenHelix
     case toggleEngine
     case bypassPlugin
@@ -16,6 +17,7 @@ public enum PluckMIDIAction: String, CaseIterable, Identifiable, Codable, Sendab
         case .fullScreenHelix: return 2
         case .toggleEngine: return 3
         case .bypassPlugin: return 4
+        case .inputMute: return 5
         }
     }
 
@@ -25,13 +27,15 @@ public enum PluckMIDIAction: String, CaseIterable, Identifiable, Codable, Sendab
         case 2: self = .fullScreenHelix
         case 3: self = .toggleEngine
         case 4: self = .bypassPlugin
+        case 5: self = .inputMute
         default: return nil
         }
     }
 
     public var displayName: String {
         switch self {
-        case .mute: return "Mute"
+        case .mute: return "Output Mute"
+        case .inputMute: return "Input Mute"
         case .fullScreenHelix: return "Full-Screen Helix"
         case .toggleEngine: return "Start / Stop Engine"
         case .bypassPlugin: return "Bypass Plugin"
@@ -40,7 +44,8 @@ public enum PluckMIDIAction: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var shortLogLabel: String {
         switch self {
-        case .mute: return "Mute"
+        case .mute: return "Out Mute"
+        case .inputMute: return "In Mute"
         case .fullScreenHelix: return "Full Screen"
         case .toggleEngine: return "Engine"
         case .bypassPlugin: return "Bypass"
@@ -51,6 +56,8 @@ public enum PluckMIDIAction: String, CaseIterable, Identifiable, Codable, Sendab
         switch self {
         case .mute:
             return "Click-free post-Helix output mute toggle (keeps audio engine and Helix MIDI running)."
+        case .inputMute:
+            return "Click-free pre-Helix input mute toggle (keeps Helix DSP running so reverb and delay tails ring out)."
         case .fullScreenHelix:
             return "Toggles native macOS Full Screen and hides the sidebar together (restores sidebar state on exit)."
         case .toggleEngine:
@@ -211,10 +218,11 @@ public struct MIDIControlBinding: Equatable, Hashable, Codable, Sendable {
         }
     }
 
-    /// Out-of-the-box Pluck Control defaults using MIDI 1.0 Undefined CCs (`102–105` on Ch 1),
+    /// Out-of-the-box Pluck Control defaults using MIDI 1.0 Undefined CCs (`102–106` on Ch 1),
     /// avoiding all Line 6 Helix Native / Stadium and General MIDI reserved controllers.
     public static let defaultMappings: [PluckMIDIAction: MIDIControlBinding] = [
         .mute: MIDIControlBinding(channel: 1, kind: .controlChange, number: 102, triggerMode: .toggle, passThroughToHelix: false),
+        .inputMute: MIDIControlBinding(channel: 1, kind: .controlChange, number: 106, triggerMode: .toggle, passThroughToHelix: false),
         .fullScreenHelix: MIDIControlBinding(channel: 1, kind: .controlChange, number: 103, triggerMode: .toggle, passThroughToHelix: false),
         .toggleEngine: MIDIControlBinding(channel: 1, kind: .controlChange, number: 104, triggerMode: .toggle, passThroughToHelix: false),
         .bypassPlugin: MIDIControlBinding(channel: 1, kind: .controlChange, number: 105, triggerMode: .toggle, passThroughToHelix: false)

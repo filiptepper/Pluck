@@ -19,10 +19,10 @@ It decouples input and output routing, letting you plug your guitar into any phy
 - **State & Tone Persistence**: Automatically saves and restores your selected input/output devices, input channel, buffer size, active plugin, and independent tone presets for Helix Native and Helix Stadium Native.
 - **Real-Time VU Meters**: Thread-safe atomic level meters with dBFS readout and peak monitoring.
 - **Native Plugin GUI & Toolbar Switcher**: Dynamically locates and embeds **Line 6 Helix Native** (`aumf/6HPA/LSIX`) and **Line 6 Helix Stadium Native** (`aumf/6C63/LSIX`) with auto-fit window sizing and a unified toolbar switcher when both are installed. The two plugins share Objective-C class names, so Pluck loads only one per launch: switching plugins quickly restarts Pluck with the other one.
-- **Instant Panic & Click-Free Output Mute**: Hit **Panic** (`Cmd+.`) to stop the engine and silence all audio immediately, or toggle click-free post-Helix **Mute** from the Output Gain popover, **Engine** menu, or MIDI (keeps the engine and Helix MIDI running).
+- **Instant Panic & Click-Free Input/Output Mute**: Hit **Panic** (`Cmd+.`) to stop the engine and silence all audio immediately, or toggle click-free pre-Helix **Input Mute** (lets Helix reverb/delay tails ring out) and post-Helix **Output Mute** from the title-bar popovers, **Engine** menu, or MIDI (keeps the engine and Helix MIDI running).
 - **Collapsible Sidebar**: Hide the controls sidebar with the title-bar sidebar button or **View → Hide Sidebar** (`Cmd+B`) to give the plugin editor the full window width. Pluck remembers whether it was hidden.
-- **Title-Bar Engine, Output Gain & CPU Meter Controls**: Start/stop the audio engine, adjust post-plugin linear output gain (`-∞` to `+12 dB`, zero added latency, with click-free mute and live post-gain output metering), and monitor real-time Audio DSP load (`CPU` mini bar + `%`, color-coded thresholds, hover breakdown, and click-to-reset peak/overloads) directly from the title bar, even while the sidebar is hidden.
-- **MIDI Control, Learn & Bluetooth MIDI**: Plug-and-play MIDI 1.0 forwarding to Helix Native and Helix Stadium Native from USB, 5-pin, Bluetooth LE pedals, and the virtual **`Pluck`** port — managed from a calm title-bar **MIDI** pill and a floating, full-screen-compatible **MIDI** panel (`Shift+Cmd+M`). Includes an icon-only **Bluetooth MIDI…** button, **Pluck Control** MIDI Learn (**Mute** = `CC 102`, **Full-Screen Helix** = `CC 103`, **Start / Stop Engine** = `CC 104`, **Bypass Plugin** = `CC 105` on Ch 1 by default, with **Toggle** on any CC value `0–127`, **Press ≥ 64**, **Follow / Hold**, optional **Also → Helix** pass-through, and **Reset to Defaults**), and a live **Monitor** with **Export .txt…** and **Test MIDI** sender.
+- **Title-Bar Engine, Input/Output Gain & CPU Meter Controls**: Start/stop the audio engine, adjust pre-plugin **Input Gain** (`-24` to `+24 dB`, independent click-free mute, 1-click **Auto** strum calibration, 3 saved **Guitar Slots**, peak-hold + `-18…-12 dBFS` sweet-spot meter, and hardware clip warning), adjust post-plugin **Output Gain** (`-∞` to `+12 dB`, zero added latency, click-free mute, live post-gain meter), right-click either button for quick actions, `⌥`-click or double-click either slider to reset to `0 dB`, and monitor real-time Audio DSP load (`CPU` mini bar + `%`, color-coded thresholds, hover breakdown, and click-to-reset peak/overloads) directly from the title bar, even while the sidebar is hidden.
+- **MIDI Control, Learn & Bluetooth MIDI**: Plug-and-play MIDI 1.0 forwarding to Helix Native and Helix Stadium Native from USB, 5-pin, Bluetooth LE pedals, and the virtual **`Pluck`** port — managed from a calm title-bar **MIDI** pill and a floating, full-screen-compatible **MIDI** panel (`Shift+Cmd+M`). Includes an icon-only **Bluetooth MIDI…** button, **Pluck Control** MIDI Learn (**Output Mute** = `CC 102`, **Input Mute** = `CC 106`, **Full-Screen Helix** = `CC 103`, **Start / Stop Engine** = `CC 104`, **Bypass Plugin** = `CC 105` on Ch 1 by default, with **Toggle** on any CC value `0–127`, **Press ≥ 64**, **Follow / Hold**, optional **Also → Helix** pass-through, and **Reset to Defaults**), and a live **Monitor** with **Export .txt…** and **Test MIDI** sender.
 - **Startup & Auto-Reconnect Settings (`Cmd+,`)**: Optional **Open in Full Screen** (native macOS full screen preserving sidebar state) and **Auto-Start Engine** (starts once the plugin loads, waits for saved devices, skips built-in feedback risk), plus **Auto-Reconnect Audio** (on by default; shows disconnected devices as `(Disconnected)`, re-selects them by UID or name when they return, and resumes audio if running).
 - **Automatic Updates**: Built-in **Sparkle 2** updater with EdDSA-signed releases, daily checks, and **Check for Updates…** in the menu bar — saves your plugin state cleanly before relaunching.
 
@@ -98,7 +98,10 @@ When input and output share the same non-multi-output device and sample rate, Pl
 [ AVAudioEngine.inputNode ] (Native N-ch Hardware Format)
                 │
                 ▼
-[ InputChannelSelectAudioUnit ] (Zero-Latency Mono Extract + Inline RMS/Peak)
+[ InputChannelSelectAudioUnit ] (Zero-Latency Mono Extract)
+                │
+                ▼
+[ InputGainAudioUnit ] (Zero-Latency Pre-Plugin Gain + Pre/Post Metering)
                 │
                 ▼
 [ Line 6 Helix Native / Helix Stadium Native AU ] (Stereo Processing)
@@ -129,6 +132,9 @@ When input and output share the same non-multi-output device and sample rate, Pl
 [ AVAudioSourceNode ]
            │
            ▼
+[ InputGainAudioUnit ] (Zero-Latency Pre-Plugin Gain + Pre/Post Metering)
+           │
+           ▼
 [ Line 6 Helix Native / Helix Stadium Native AU ] (Stereo Processing)
            │
            ▼
@@ -153,6 +159,8 @@ When input and output share the same non-multi-output device and sample rate, Pl
 - **Cmd + B**: Show / Hide Sidebar.
 - **Shift + Cmd + M**: Show or hide the floating MIDI panel.
 - **Cmd + ,**: Open Settings window.
+- **Shift + Opt + Cmd + Up / Down**: Increase / Decrease Input Gain in 1 dB steps (`-24` to `+24 dB`).
+- **Shift + Opt + Cmd + 0**: Reset Input Gain to `0.0 dB` (unity).
 - **Opt + Cmd + Up / Down**: Increase / Decrease Output Gain in 1 dB steps (`-∞` to `+12 dB`).
 - **Opt + Cmd + 0**: Reset Output Gain to `0.0 dB` (unity).
 

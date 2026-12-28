@@ -79,6 +79,17 @@ struct ContentView: View {
                 case .none:
                     break
                 }
+            case .inputMute:
+                switch intent {
+                case .toggle:
+                    manager.inputGainModel.toggleMute()
+                case .setOn:
+                    manager.inputGainModel.setMuted(true)
+                case .setOff:
+                    manager.inputGainModel.setMuted(false)
+                case .none:
+                    break
+                }
             case .fullScreenHelix:
                 guard let fullScreenController else { return }
                 switch intent {
@@ -299,7 +310,11 @@ struct ContentView: View {
                 }
 
                 // Isolated 30 Hz Studio VU Meters
-                LevelMeterView(model: manager.meterModel)
+                LevelMeterView(
+                    model: manager.meterModel,
+                    inputGainModel: manager.inputGainModel,
+                    outputGainModel: manager.outputGainModel
+                )
 
                 // Audio Routing Section
                 Rectangle()
@@ -597,6 +612,12 @@ private struct TitleBarToolbar: ViewModifier {
     @ViewBuilder private var buttons: some View {
         SidebarToggleButton(isCollapsed: $isSidebarCollapsed)
         EngineToggleButton(manager: manager)
+        InputGainButton(
+            gainModel: manager.inputGainModel,
+            meterModel: manager.meterModel,
+            isEngineRunning: manager.isRunning,
+            hasAcousticFeedbackRisk: manager.hasAcousticFeedbackRisk
+        )
         OutputVolumeButton(
             gainModel: manager.outputGainModel,
             meterModel: manager.meterModel,

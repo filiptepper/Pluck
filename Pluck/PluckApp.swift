@@ -211,6 +211,10 @@ struct EngineMenuItems: View {
 
         Divider()
 
+        InputGainMenuItems(gainModel: manager.inputGainModel)
+
+        Divider()
+
         OutputGainMenuItems(gainModel: manager.outputGainModel)
 
         Divider()
@@ -230,6 +234,35 @@ struct EngineMenuItems: View {
             manager.stopEngine()
         }
         .keyboardShortcut(".", modifiers: [.command])
+    }
+}
+
+/// Isolated Engine menu items observing `InputGainModel` so gain drags don't invalidate `EngineMenuItems`.
+private struct InputGainMenuItems: View {
+    @ObservedObject var gainModel: InputGainModel
+
+    var body: some View {
+        Button(gainModel.isMuted ? "Unmute Input" : "Mute Input") {
+            gainModel.toggleMute()
+        }
+
+        Button("Increase Input Gain") {
+            gainModel.increase()
+        }
+        .keyboardShortcut(.upArrow, modifiers: [.shift, .option, .command])
+        .disabled(!gainModel.canIncrease)
+
+        Button("Decrease Input Gain") {
+            gainModel.decrease()
+        }
+        .keyboardShortcut(.downArrow, modifiers: [.shift, .option, .command])
+        .disabled(!gainModel.canDecrease)
+
+        Button("Reset Input Gain (0 dB)") {
+            gainModel.reset()
+        }
+        .keyboardShortcut("0", modifiers: [.shift, .option, .command])
+        .disabled(InputGain.isUnity(gainModel.gainDB))
     }
 }
 

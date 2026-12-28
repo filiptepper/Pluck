@@ -287,6 +287,7 @@ struct MIDIPanelView: View {
                     MIDIPluckControlTab(
                         manager: manager,
                         midiManager: midiManager,
+                        inputGainModel: manager.inputGainModel,
                         gainModel: manager.outputGainModel,
                         fullScreenController: fullScreenController
                     )
@@ -312,6 +313,7 @@ struct MIDIPanelView: View {
 private struct MIDIPluckControlTab: View {
     @ObservedObject var manager: AudioEngineManager
     @ObservedObject var midiManager: MIDIManager
+    @ObservedObject var inputGainModel: InputGainModel
     @ObservedObject var gainModel: OutputGainModel
     let fullScreenController: LaunchFullScreenController?
 
@@ -358,6 +360,8 @@ private struct MIDIPluckControlTab: View {
         switch action {
         case .mute:
             return gainModel.isMuted ? .red : Color.secondary.opacity(0.35)
+        case .inputMute:
+            return inputGainModel.isMuted ? .red : Color.secondary.opacity(0.35)
         case .fullScreenHelix:
             return (fullScreenController?.isWindowFullScreen == true) ? .accentColor : Color.secondary.opacity(0.35)
         case .toggleEngine:
